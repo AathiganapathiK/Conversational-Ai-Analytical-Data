@@ -72,6 +72,26 @@ function UserManagementModal({
       ),
     },
     {
+      title: "Assigned Roles",
+      dataIndex: "user_roles",
+      render: (roles) => {
+
+        if (!roles?.length)
+          return "-";
+
+        return roles.map(
+          (role) => (
+            <Tag
+              key={role}
+              color="blue"
+            >
+              {role}
+            </Tag>
+          )
+        );
+      }
+    },
+    {
       title: "Status",
       dataIndex: "is_active",
       key: "is_active",
@@ -129,7 +149,12 @@ function UserManagementModal({
 
   const handleCreateSubmit = () => {
     createForm.validateFields().then((values) => {
-      onCreateUser(values).then(() => {
+      const payload = {
+        ...values,
+        username: values.official_email,
+        password: ""
+      };
+      onCreateUser(payload).then(() => {
         setCreateFormVisible(false);
         createForm.resetFields();
       });
@@ -199,22 +224,6 @@ function UserManagementModal({
           initialValues={{ role: "ANALYST", company: "ABC Corp" }}
           style={{ marginTop: "15px" }}
         >
-          <Form.Item
-            name="username"
-            label="Username"
-            rules={[{ required: true, message: "Please input username!" }]}
-          >
-            <Input placeholder="e.g. john_doe" />
-          </Form.Item>
-
-          <Form.Item
-            name="password"
-            label="Temporary Password"
-            rules={[{ required: true, message: "Please input password!" }]}
-          >
-            <Input.Password placeholder="Enter temporary password" />
-          </Form.Item>
-
           <Form.Item
             name="employee_id"
             label="Employee ID"
@@ -296,6 +305,7 @@ function UserManagementModal({
             <Select>
               <Option value="ANALYST">ANALYST</Option>
               <Option value="ADMIN">ADMIN</Option>
+              <Option value="USER">USER</Option>
             </Select>
           </Form.Item>
 

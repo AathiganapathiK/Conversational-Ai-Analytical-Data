@@ -1,14 +1,5 @@
 RETAIL_METADATA = {
 
-    "CustomerID": {
-        "description":
-            "Unique customer identifier",
-
-        "business_rules": [
-            "Exclude NULL values for customer analytics"
-        ]
-    },
-
     "Quantity": {
         "description":
             "Number of items purchased",

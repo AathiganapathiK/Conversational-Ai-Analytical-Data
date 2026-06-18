@@ -1,15 +1,15 @@
+import os
 import pandas as pd
 from sqlalchemy import create_engine
 import urllib
+from dotenv import load_dotenv
 
-# SQL Server Configuration
-SERVER_NAME = "localhost"
-DATABASE_NAME = "adv_works"
+load_dotenv()
 
 connection_string = urllib.parse.quote_plus(
-    f"DRIVER={{ODBC Driver 17 for SQL Server}};"
-    f"SERVER={SERVER_NAME};"
-    f"DATABASE={DATABASE_NAME};"
+    f"DRIVER={os.getenv('DB_DRIVER')};"
+    f"SERVER={os.getenv('DB_HOST')};"
+    f"DATABASE={os.getenv('DB_NAME')};"
     f"Trusted_Connection=yes;"
 )
 
@@ -17,8 +17,7 @@ engine = create_engine(
     f"mssql+pyodbc:///?odbc_connect={connection_string}"
 )
 
-# File Path
-sales_file = r"C:\\Users\\aathi\\Downloads\\Sales\\Sales.csv"
+sales_file = os.getenv("SALES_CSV_PATH", r"C:\Users\aathi\Downloads\Sales\Sales.csv")
 
 print("Loading Sales.csv...")
 

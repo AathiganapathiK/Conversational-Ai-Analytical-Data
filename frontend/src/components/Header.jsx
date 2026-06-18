@@ -10,15 +10,18 @@ import {
 const { Header: AntHeader } = Layout;
 const { Text, Title } = Typography;
 
-function Header({ openProfile, openUserManagement }) {
-  const user = JSON.parse(localStorage.getItem("userInfo"));
-
-  const logout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("userInfo");
-    window.location.reload();
-  };
-
+// userInfo is passed in from App.js (loaded from SQL Server via /profile)
+// onLogout is the Auth0-backed logout from App.js
+function Header({
+  openProfile,
+  openUserManagement,
+  openRoleManagement,
+  openPlatformSettings,
+  openAIProviders,
+  userInfo,
+  onLogout
+})
+{
   const menuItems = [
     {
       key: "profile",
@@ -26,13 +29,31 @@ function Header({ openProfile, openUserManagement }) {
       icon: <UserOutlined />,
       onClick: openProfile,
     },
-    ...(user?.role?.toUpperCase() === "ADMIN"
+    ...(userInfo?.role?.toUpperCase() === "ADMIN" || userInfo?.role?.toUpperCase() === "SUPER_ADMIN"
       ? [
           {
             key: "users",
             label: "User Management",
             icon: <SettingOutlined />,
             onClick: openUserManagement,
+          },
+          {
+            key: "roles",
+            label: "Role Management",
+            icon: <SettingOutlined />,
+            onClick: openRoleManagement,
+          },
+          {
+            key: "ai-providers",
+            label: "AI Providers",
+            icon: <SettingOutlined />,
+            onClick: openAIProviders
+          },
+          {
+            key: "settings",
+            label: "Platform Settings",
+            icon: <SettingOutlined />,
+            onClick: openPlatformSettings,
           },
         ]
       : []),
@@ -44,7 +65,7 @@ function Header({ openProfile, openUserManagement }) {
       label: "Logout",
       icon: <LogoutOutlined />,
       danger: true,
-      onClick: logout,
+      onClick: onLogout,
     },
   ];
 
@@ -67,19 +88,16 @@ function Header({ openProfile, openUserManagement }) {
         <Title level={4} style={{ margin: 0, fontWeight: 700, color: "#1e293b", letterSpacing: "-0.5px" }}>
           Conversational AI Engine
         </Title>
-        {/* <Tag color="success" icon={<DatabaseOutlined />} style={{ borderRadius: "12px", padding: "1px 10px" }}>
-          online_retail (RLS Active)
-        </Tag> */}
-        {user?.role && (
-          <Tag color={user.role.toUpperCase() === "ADMIN" ? "volcano" : "blue"} style={{ borderRadius: "12px" }}>
-            {user.role.toUpperCase()}
+        {userInfo?.role && (
+          <Tag color={(userInfo.role.toUpperCase() === "ADMIN" || userInfo.role.toUpperCase() === "SUPER_ADMIN") ? "volcano" : "blue"} style={{ borderRadius: "12px" }}>
+            {userInfo.role.toUpperCase()}
           </Tag>
         )}
       </Space>
 
       {/* RIGHT SIDE: Navigation & Actions */}
       <Space size="middle">
-        {user?.role?.toUpperCase() === "ADMIN" && (
+        {(userInfo?.role?.toUpperCase() === "ADMIN" || userInfo?.role?.toUpperCase() === "SUPER_ADMIN") && (
           <Button
             type="primary"
             ghost
@@ -89,19 +107,30 @@ function Header({ openProfile, openUserManagement }) {
             User Panel
           </Button>
         )}
-
+        {(userInfo?.role?.toUpperCase() === "ADMIN" || userInfo?.role?.toUpperCase() === "SUPER_ADMIN") && (  
+          <Button
+          type="primary"
+          ghost
+          onClick={openPlatformSettings}
+          style={{
+            borderRadius: "6px"
+          }}
+        >
+          Platform Settings
+        </Button>
+        )}
         <Dropdown menu={{ items: menuItems }} trigger={["click"]} placement="bottomRight">
           <Space style={{ cursor: "pointer", padding: "4px 8px", borderRadius: "8px", transition: "all 0.2s" }} className="profile-dropdown-trigger">
             <Avatar
-              style={{ backgroundColor: user?.role?.toUpperCase() === "ADMIN" ? "#ef4444" : "#3b82f6" }}
+              style={{ backgroundColor: (userInfo?.role?.toUpperCase() === "ADMIN" || userInfo?.role?.toUpperCase() === "SUPER_ADMIN") ? "#ef4444" : "#3b82f6" }}
               icon={<UserOutlined />}
             />
             <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", lineHeight: "1.2" }}>
               <Text strong style={{ fontSize: "14px", color: "#334155" }}>
-                {user?.full_name || "User"}
+                {userInfo?.full_name || userInfo?.official_email || "User"}
               </Text>
               <Text type="secondary" style={{ fontSize: "11px" }}>
-                {user?.department || "Retail Dept"}
+                {userInfo?.department || ""}
               </Text>
             </div>
             <DownOutlined style={{ fontSize: "10px", color: "#64748b" }} />

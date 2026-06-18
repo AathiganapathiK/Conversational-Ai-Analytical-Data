@@ -1,33 +1,66 @@
-# generate_sql_query	AI SQL generation
-# generate_business_summary	AI business insight generation
-from groq import Groq
-import os
-from dotenv import load_dotenv
+from ai.providers.provider_factory import (
+    ProviderFactory
+)
+
+from services.model_routing_service import (
+    ModelRoutingService
+)
 
 from ai.prompt_builder import (
     build_sql_prompt,
     build_summary_prompt
 )
 
-load_dotenv()
-
-client = Groq(
-    api_key=os.getenv("GROQ_API_KEY")
+from services.llm_execution_service import (
+    LLMExecutionService
 )
 
+def get_llm_provider(
+    purpose: str
+):
 
-def generate_sql_query(question: str,history = None):
+    provider_config = (
+        ModelRoutingService
+        .get_model_for_purpose(
+            purpose
+        )
+    )
 
-    prompt = build_sql_prompt(question,history)
+    provider = (
+        ProviderFactory
+        .get_provider(
+            provider_config[
+                "provider_type"
+            ]
+        )
+    )
 
-    response = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=[
-            {
-                "role": "user",
-                "content": prompt
-            }
+    return (
+        provider,
+        provider_config[
+            "model_name"
         ]
+    )
+
+
+
+def generate_sql_query(question: str, history = None, company_id = None):
+
+    prompt = build_sql_prompt(question, history, company_id)
+
+    response = (
+        LLMExecutionService.execute(
+            purpose=
+                "sql_generation",
+
+            messages=[
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ],
+            company_id=company_id
+        )
     )
 
     sql_query = response.choices[0].message.content
@@ -36,6 +69,7 @@ def generate_sql_query(question: str,history = None):
     sql_query = sql_query.replace("```sql", "")
     sql_query = sql_query.replace("```", "")
     sql_query = sql_query.strip()
+    print(sql_query)
 
     return {
         "sql_query": sql_query,
@@ -46,7 +80,8 @@ def generate_sql_query(question: str,history = None):
 def generate_business_summary(
     question: str,
     sql_query: str,
-    rows
+    rows,
+    company_id = None
 ):
 
     prompt = build_summary_prompt(
@@ -55,14 +90,19 @@ def generate_business_summary(
         rows
     )
 
-    response = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=[
-            {
-                "role": "user",
-                "content": prompt
-            }
-        ]
+
+    response = (
+        LLMExecutionService.execute(
+            purpose="insight",
+
+            messages=[
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ],
+            company_id=company_id
+        )
     )
 
     return {

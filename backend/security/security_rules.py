@@ -2,12 +2,12 @@ COLUMN_ACCESS = {
     "ADMIN": None,  # all columns
 
     "ANALYST": [
-        "transaction_id",
+        "OrderDate",
         "employee_id",
         "department",
         "region",
         "business_unit",
-        "sales_amount",
+        "Sales",
         "transaction_date"
     ]
 }

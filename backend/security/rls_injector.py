@@ -5,8 +5,7 @@ def apply_rls(
     department
 ):
 
-    if "sales_trans" not in sql_query.lower():
-        return sql_query
+
 
     sql_query = sql_query.strip()
 

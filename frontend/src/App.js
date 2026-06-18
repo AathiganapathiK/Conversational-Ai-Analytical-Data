@@ -1,1395 +1,571 @@
-import React, { useState, useEffect, useRef } from "react";
-import {
-  Layout,
-  Input,
-  Button,
-  Card,
-  Space,
-  Avatar,
-  Tag,
-  Typography,
-  Collapse,
-  Table,
-  Spin,
-  Alert,
-  Modal,
-  ConfigProvider,
-  Statistic,
-  Row,
-  Col,
-  List,
-  Popconfirm,
-  Tooltip
+import React, { useState, useEffect } from "react";
+import { BrowserRouter, Routes, Route, Link, useLocation, useNavigate } from "react-router-dom";
+import { useAuth0 } from "@auth0/auth0-react";
+import { 
+  Layout, Menu, Dropdown, Avatar, Space, Typography, Badge, 
+  Select, Spin, Card, Button, Tag, ConfigProvider, theme 
 } from "antd";
-import {
-  SendOutlined,
-  PlusOutlined,
-  MessageOutlined,
-  DatabaseOutlined,
-  FileExcelOutlined,
-  LockOutlined,
-  UserOutlined,
-  ArrowRightOutlined,
-  DeleteOutlined,
-  EditOutlined,
-  CopyOutlined,
-  CodeOutlined,
-  CheckCircleOutlined,
-  SmileOutlined,
-  LoadingOutlined,
-  AlertOutlined
+import { 
+  DashboardOutlined, CodeOutlined, DatabaseOutlined, PartitionOutlined, 
+  TagsOutlined, SettingOutlined, UserOutlined, BellOutlined, 
+  NodeIndexOutlined, PlayCircleOutlined, LogoutOutlined, 
+  MessageOutlined, DownOutlined, LockOutlined, CloudOutlined,
+  SunOutlined, MoonOutlined, DesktopOutlined, CheckOutlined
 } from "@ant-design/icons";
+import { useTheme } from "./hooks/useTheme";
 
-import Header from "./components/Header";
+// Import all subpages
+import Overview from "./pages/Overview";
+import Architecture from "./pages/Architecture";
+import DataSources from "./pages/DataSources";
+import SchemaDiscovery from "./pages/SchemaDiscovery";
+import SemanticLayer from "./pages/SemanticLayer";
+import PromptStudio from "./pages/PromptStudio";
+import AIProviderConfig from "./pages/AIProviderConfig";
+import IntentConfig from "./pages/IntentConfig";
+import QueryPipelineDebugger from "./pages/QueryPipelineDebugger";
+import MonitoringAudit from "./pages/MonitoringAudit";
+import UserManagement from "./pages/UserManagement";
+import RoleManagement from "./pages/RoleManagement";
+import ChatPage from "./pages/ChatPage";
+
 import ProfileModal from "./components/ProfileModal";
-import UserManagementModal from "./components/UserManagementModal";
-// import StatsDrawer from "./components/StatsDrawer";
-// import ChartsDrawer from "./components/ChartsDrawer";
+import PlatformSettingsModal from "./components/PlatformSettingsModal";
 
-const { Sider, Content } = Layout;
-const { Text, Title, Paragraph } = Typography;
-const { Panel } = Collapse;
+const { Sider, Header, Content } = Layout;
+const { Text, Title } = Typography;
+const { Option } = Select;
 
-function App() {
-  // --- STATE VARIABLES ---
-  const [question, setQuestion] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [messages, setMessages] = useState([]);
-  const [selectedSessionId, setSelectedSessionId] = useState(null);
+const API = process.env.REACT_APP_API_BASE_URL || "http://127.0.0.1:8000";
 
-  // Auth States
-  const [token, setToken] = useState(localStorage.getItem("token") || "");
-  const [userInfo, setUserInfo] = useState(
-    JSON.parse(localStorage.getItem("userInfo")) || null
+// Global fetch interceptor to inject X-Company-ID header
+const originalFetch = window.fetch;
+window.fetch = async function (url, options = {}) {
+  const switchedCompanyId = localStorage.getItem("switched_company_id");
+  if (switchedCompanyId) {
+    options.headers = options.headers || {};
+    if (options.headers instanceof Headers) {
+      options.headers.set("X-Company-ID", switchedCompanyId);
+    } else if (Array.isArray(options.headers)) {
+      const hasHeader = options.headers.some(h => h[0].toLowerCase() === "x-company-id");
+      if (!hasHeader) {
+        options.headers.push(["X-Company-ID", switchedCompanyId]);
+      }
+    } else {
+      options.headers["X-Company-ID"] = switchedCompanyId;
+    }
+  }
+  return originalFetch(url, options);
+};
+
+const themeColors = {
+  dark: {
+    bgLayout: "var(--bg-layout)",
+    bgHeader: "var(--bg-header)",
+    bgCard: "var(--bg-card)",
+    bgCardInner: "var(--bg-card-inner)",
+    border: "var(--border-color)",
+    borderLight: "var(--border-light)",
+    textMain: "var(--text-main)",
+    textMuted: "var(--text-muted)",
+    textSecondary: "var(--text-secondary)",
+    bgSidebar: "var(--bg-sidebar)",
+    bgChatSession: "var(--bg-chat-session)",
+    bgChatInput: "var(--bg-chat-input)",
+    borderChatInput: "var(--border-chat-input)",
+    bgSelectedChat: "var(--bg-selected-chat)",
+  },
+  light: {
+    bgLayout: "var(--bg-layout)",
+    bgHeader: "var(--bg-header)",
+    bgCard: "var(--bg-card)",
+    bgCardInner: "var(--bg-card-inner)",
+    border: "var(--border-color)",
+    borderLight: "var(--border-light)",
+    textMain: "var(--text-main)",
+    textMuted: "var(--text-muted)",
+    textSecondary: "var(--text-secondary)",
+    bgSidebar: "var(--bg-sidebar)",
+    bgChatSession: "var(--bg-chat-session)",
+    bgChatInput: "var(--bg-chat-input)",
+    borderChatInput: "var(--border-chat-input)",
+    bgSelectedChat: "var(--bg-selected-chat)",
+  }
+};
+
+function MainAppLayout({ token, userInfo }) {
+  const { logout } = useAuth0();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const { themeMode, setThemeMode, resolvedTheme } = useTheme();
+  const colors = themeColors[resolvedTheme];
+
+  const [companies, setCompanies] = useState([]);
+  const [selectedCompanyId, setSelectedCompanyId] = useState(
+    localStorage.getItem("switched_company_id") || userInfo?.company_id
   );
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
-  // UI Drawer & Modal States
-  const [showProfile, setShowProfile] = useState(false);
-  const [showUserManagement, setShowUserManagement] = useState(false);
-  // const [showStats, setShowStats] = useState(false);
-  // const [showCharts, setShowCharts] = useState(false);
-
-  // User Management Admin States
-  const [users, setUsers] = useState([]);
-
-  // Chat History State (Placeholders)
-  const [historyChats, setHistoryChats] = useState([]);
-
-
-  // For Edit Chat History modal
-  const [renameChatId, setRenameChatId] = useState(null);
-  const [renameChatName, setRenameChatName] = useState("");
-  const [isRenameModalOpen, setIsRenameModalOpen] = useState(false);
-
-  // Auto-scroll ref
-  const messagesEndRef = useRef(null);
-
-  // --- USE EFFECTS ---
   useEffect(() => {
-
-    if (token) {
-
-      scrollToBottom();
-
-      loadChatSessions();
-
-    }
-
-  }, [messages, loading, token]); // eslint-disable-line
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
-
-  // --- API INTEGRATIONS ---
-
-  // LOGIN
-  const login = async () => {
-    if (!username || !password) {
-      alert("Username and Password required");
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await fetch(
-        `http://127.0.0.1:8000/login?username=${username}&password=${password}`,
-        { method: "POST" }
-      );
-      const data = await res.json();
-      setLoading(false);
-
-      if (res.status !== 200) {
-        alert(data.detail || "Login failed");
-        return;
-      }
-
-      if (!data.access_token) {
-        alert("Login failed");
-        return;
-      }
-
-      localStorage.setItem("token", data.access_token);
-      localStorage.setItem("userInfo", JSON.stringify(data.user));
-
-      setUserInfo(data.user);
-      setToken(data.access_token);
-
-      // alert(`Welcome ${data.user.full_name}`);
-    } catch (error) {
-      setLoading(false);
-      alert("Server Connection Error");
-    }
-  };
-
-  // LOGOUT
-  const logout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("userInfo");
-    setToken("");
-    setUserInfo(null);
-    setMessages([]);
-    setQuestion("");
-  };
-
-  // ASK QUESTION
-  const askQuestion = async (qText) => {
-    const queryToSend = qText || question;
-    if (!queryToSend) {
-      alert("Enter a question");
-      return;
-    }
-
-    // // Add user message to conversation list
-    // const userMsg = {
-    //   id: Date.now().toString(),
-    //   role: "user",
-    //   content: queryToSend,
-    //   timestamp: new Date()
-    // };
-    // setMessages(prev => [...prev, userMsg]);
-    // setQuestion("");
-
-    let currentSessionId = selectedSessionId;
-
-    if (!currentSessionId) {
-
+    const loadCompanies = async () => {
       try {
-
-        const response = await fetch(
-          "http://127.0.0.1:8000/chat-sessions",
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${token}`
-            },
-            body: JSON.stringify({
-              session_name:
-                queryToSend.substring(0, 30)
-            })
+        const res = await fetch(`${API}/companies`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setCompanies(data);
+          if (!localStorage.getItem("switched_company_id") && userInfo?.company_id) {
+            localStorage.setItem("switched_company_id", userInfo.company_id);
+            setSelectedCompanyId(userInfo.company_id);
           }
-        );
-
-        const sessionData =
-          await response.json();
-
-        currentSessionId =
-          sessionData.id;
-
-        setSelectedSessionId(
-          currentSessionId
-        );
-
-        await loadChatSessions();
-
-      } catch (error) {
-
-        alert(
-          "Unable to create chat session"
-        );
-
-        return;
-
+        }
+      } catch (err) {
+        console.error("Failed to load companies", err);
       }
-
-    }
-    const userMsg = {
-      id: Date.now().toString(),
-      role: "user",
-      content: queryToSend,
-      timestamp: new Date()
     };
+    if (token) {
+      loadCompanies();
+    }
+  }, [token, userInfo]);
 
-    setMessages(prev => [
-      ...prev,
-      userMsg
-    ]);
+  const handleCompanyChange = (value) => {
+    setSelectedCompanyId(value);
+    localStorage.setItem("switched_company_id", value);
+    window.location.reload();
+  };
 
-    setQuestion("");
+  const handleLogout = () => {
+    logout({ logoutParams: { returnTo: window.location.origin } });
+  };
 
-    setLoading(true);
+  const role = userInfo?.role?.toUpperCase() || "";
 
-    try {
-      const res = await fetch(
-        `http://127.0.0.1:8000/ask?question=${encodeURIComponent(queryToSend)}&session_id=${currentSessionId}`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`
-          }
+  const menuItems = [];
+
+  if (role === "SUPER_ADMIN" || role === "ADMIN") {
+    menuItems.push({ key: "/", label: <Link to="/">Overview</Link>, icon: <DashboardOutlined /> });
+  }
+
+  menuItems.push({ key: "/assistant", label: <Link to="/assistant">Launch Assistant</Link>, icon: <MessageOutlined /> });
+
+  if (role === "SUPER_ADMIN" || role === "ADMIN") {
+    menuItems.push({ key: "/architecture", label: <Link to="/architecture">Architecture</Link>, icon: <PartitionOutlined /> });
+  }
+
+  if (role === "SUPER_ADMIN") {
+    menuItems.push({ key: "/connections", label: <Link to="/connections">Data Sources</Link>, icon: <DatabaseOutlined /> });
+  }
+
+  menuItems.push({ key: "/schema", label: <Link to="/schema">Schema Discovery</Link>, icon: <CodeOutlined /> });
+  menuItems.push({ key: "/semantic", label: <Link to="/semantic">Semantic Layer</Link>, icon: <TagsOutlined /> });
+
+  if (role === "SUPER_ADMIN") {
+    menuItems.push({ key: "/prompts", label: <Link to="/prompts">Prompt Studio</Link>, icon: <SettingOutlined /> });
+    menuItems.push({ key: "/providers", label: <Link to="/providers">AI Providers</Link>, icon: <CloudOutlined /> });
+    menuItems.push({ key: "/intents", label: <Link to="/intents">Intent Config</Link>, icon: <NodeIndexOutlined /> });
+    menuItems.push({ key: "/pipeline", label: <Link to="/pipeline">Pipeline Debugger</Link>, icon: <PlayCircleOutlined /> });
+  }
+
+  if (role === "SUPER_ADMIN" || role === "ADMIN") {
+    menuItems.push({ key: "/audit", label: <Link to="/audit">Monitoring & Audit</Link>, icon: <LockOutlined /> });
+    menuItems.push({ key: "/users", label: <Link to="/users">User Management</Link>, icon: <UserOutlined /> });
+  }
+
+  if (role === "SUPER_ADMIN") {
+    menuItems.push({ key: "/roles", label: <Link to="/roles">Role Management</Link>, icon: <LockOutlined /> });
+  }
+
+  const userDropdownItems = [
+    { key: "profile", label: "My Profile", icon: <UserOutlined />, onClick: () => setProfileOpen(true) },
+    { key: "settings", label: "Platform Settings", icon: <SettingOutlined />, onClick: () => setSettingsOpen(true) },
+    {
+      key: "theme",
+      label: "Theme Mode",
+      icon: resolvedTheme === "dark" ? <MoonOutlined /> : <SunOutlined />,
+      children: [
+        { 
+          key: "theme-light", 
+          label: (
+            <Space style={{ display: "flex", justifyContent: "space-between", width: "100%", minWidth: "120px" }}>
+              <span>Light Mode</span>
+              {themeMode === "light" && <CheckOutlined style={{ color: "#4f46e5" }} />}
+            </Space>
+          ), 
+          icon: <SunOutlined />, 
+          onClick: () => setThemeMode("light") 
+        },
+        { 
+          key: "theme-dark", 
+          label: (
+            <Space style={{ display: "flex", justifyContent: "space-between", width: "100%", minWidth: "120px" }}>
+              <span>Dark Mode</span>
+              {themeMode === "dark" && <CheckOutlined style={{ color: "#4f46e5" }} />}
+            </Space>
+          ), 
+          icon: <MoonOutlined />, 
+          onClick: () => setThemeMode("dark") 
+        },
+        { 
+          key: "theme-system", 
+          label: (
+            <Space style={{ display: "flex", justifyContent: "space-between", width: "100%", minWidth: "120px" }}>
+              <span>System</span>
+              {themeMode === "system" && <CheckOutlined style={{ color: "#4f46e5" }} />}
+            </Space>
+          ), 
+          icon: <DesktopOutlined />, 
+          onClick: () => setThemeMode("system") 
         }
-      );
-
-      if (res.status === 401) {
-        alert("Session expired. Login again.");
-        logout();
-        return;
-      }
-
-      const data = await res.json();
-      console.log(data);
-      setLoading(false);
-
-      if (data.error) {
-        const errorMsg = {
-          id: (Date.now() + 1).toString(),
-          role: "assistant",
-          content: data.error,
-          error: data.error,
-          timestamp: new Date()
-        };
-        setMessages(prev => [...prev, errorMsg]);
-        return;
-      }
-
-      const aiMsg = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-
-        type: data.type || "ANALYTICS",
-
-        content:
-          data.message ||
-          data.business_summary,
-
-        business_summary:
-          data.business_summary,
-
-        sql_query:
-          data.sql_query,
-
-        data:
-          data.data,
-
-        timestamp:
-          new Date()
-      };
-      console.log(aiMsg);
-
-      setMessages(prev => [...prev, aiMsg]);
-
-    } catch (error) {
-      setLoading(false);
-      alert("Error fetching response");
-      const errorMsg = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-        content: "Error communicating with AI Analytics engine. Please ensure your backend server is running.",
-        error: "Connection timeout/server down.",
-        timestamp: new Date()
-      };
-      setMessages(prev => [...prev, errorMsg]);
-    }
-  };
-
-  // DOWNLOAD EXCEL REPORT
-  const downloadExcel = async (q, summary, dataList) => {
-    try {
-      const res = await fetch(
-        "http://127.0.0.1:8000/export-excel",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            question: q,
-            summary: summary,
-            data: dataList
-          })
-        }
-      );
-
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `Retail_Analytics_${q.substring(0, 15).replace(/[^a-zA-Z0-9]/g, "_")}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    } catch {
-      alert("Failed to download Excel");
-    }
-  };
-
-  // LOAD USERS (ADMIN)
-  const loadUsers = async () => {
-    const activeToken = localStorage.getItem("token") || token;
-    if (!activeToken) return;
-
-    try {
-      const response = await fetch(
-        "http://127.0.0.1:8000/admin/users",
-        {
-          headers: {
-            Authorization: `Bearer ${activeToken}`
-          }
-        }
-      );
-
-      if (response.status === 401) {
-        alert("Session expired. Login again.");
-        logout();
-        return;
-      }
-
-      const data = await response.json();
-      setUsers(data);
-    } catch (error) {
-      console.error("Error loading users:", error);
-    }
-  };
-
-  // CREATE USER (ADMIN)
-  const createUser = async (userData) => {
-    try {
-      const activeToken = localStorage.getItem("token") || token;
-      const response = await fetch(
-        "http://127.0.0.1:8000/admin/users",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${activeToken}`
-          },
-          body: JSON.stringify(userData)
-        }
-      );
-
-      const data = await response.json();
-      if (!response.ok) {
-        alert(data.detail || "Failed to create user");
-        return Promise.reject(data.detail);
-      }
-
-      alert("User Created Successfully");
-      loadUsers();
-      return Promise.resolve();
-    } catch (error) {
-      alert("Failed to create user");
-      return Promise.reject(error);
-    }
-  };
-
-  // UPDATE USER (ADMIN)
-  const updateUser = async (userData) => {
-    try {
-      const activeToken = localStorage.getItem("token") || token;
-      const response = await fetch(
-        `http://127.0.0.1:8000/admin/users/${userData.id}`,
-        {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${activeToken}`
-          },
-          body: JSON.stringify({
-            full_name: userData.full_name,
-            department: userData.department,
-            role: userData.role,
-            company: userData.company,
-            location: userData.location,
-            mobile_number: userData.mobile_number,
-            address: userData.address
-          })
-        }
-      );
-
-      const data = await response.json();
-      if (!response.ok) {
-        alert(data.detail || "Failed to update user");
-        return Promise.reject(data.detail);
-      }
-
-      alert("User updated successfully");
-      loadUsers();
-      return Promise.resolve();
-    } catch (error) {
-      alert("Failed to update user");
-      return Promise.reject(error);
-    }
-  };
-
-  // TOGGLE STATUS (ADMIN)
-  const toggleUserStatus = async (userId, currentStatus) => {
-    try {
-      const activeToken = localStorage.getItem("token") || token;
-      const response = await fetch(
-        `http://127.0.0.1:8000/admin/users/${userId}/status`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${activeToken}`
-          },
-          body: JSON.stringify({
-            is_active: !currentStatus
-          })
-        }
-      );
-
-      const data = await response.json();
-      if (!response.ok) {
-        alert(data.detail || "Failed to update status");
-        return;
-      }
-
-      alert("User status updated");
-      loadUsers();
-    } catch (error) {
-      alert("Failed to update user");
-    }
-  };
-
-  // --- UI HANDLERS ---
-
-  const startNewChat = async () => {
-
-    try {
-
-      const response = await fetch(
-        "http://127.0.0.1:8000/chat-sessions",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            session_name:
-              `New Chat ${new Date().toLocaleString()}`
-          })
-        }
-      );
-
-      const data = await response.json();
-
-      setSelectedSessionId(data.id);
-
-      setMessages([]);
-
-      setQuestion("");
-
-      loadChatSessions();
-
-    } catch (error) {
-
-      console.error(error);
-
-    }
-
-  };
-
-
-  const handleOpenRename = (chat, e) => {
-    e.stopPropagation();
-    setRenameChatId(chat.id);
-    setRenameChatName(chat.session_name);
-    setIsRenameModalOpen(true);
-  };
-
-  const saveRenameChat = async () => {
-
-    try {
-
-      const response = await fetch(
-        `http://127.0.0.1:8000/chat-sessions/${renameChatId}`,
-        {
-          method: "PUT",
-          headers: {
-            "Content-Type":
-              "application/json",
-
-            Authorization:
-              `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            session_name:
-              renameChatName
-          })
-        }
-      );
-
-      if (!response.ok) {
-
-        alert(
-          "Failed to rename chat"
-        );
-
-        return;
-
-      }
-
-      await loadChatSessions();
-
-      setIsRenameModalOpen(
-        false
-      );
-
-    } catch (error) {
-
-      console.error(error);
-
-      alert(
-        "Rename failed"
-      );
-
-    }
-
-  };
-
-  const deleteHistoryChat = async (
-    id,
-    e
-  ) => {
-
-    e.stopPropagation();
-
-    try {
-
-      const response =
-        await fetch(
-          `http://127.0.0.1:8000/chat-sessions/${id}`,
-          {
-            method: "DELETE",
-            headers: {
-              Authorization:
-                `Bearer ${token}`
-            }
-          }
-        );
-
-      if (!response.ok) {
-
-        alert(
-          "Failed to delete chat"
-        );
-
-        return;
-
-      }
-
-      if (
-        selectedSessionId === id
-      ) {
-
-        setMessages([]);
-
-        setSelectedSessionId(
-          null
-        );
-
-      }
-
-      await loadChatSessions();
-
-    } catch (error) {
-
-      console.error(error);
-
-      alert(
-        "Delete failed"
-      );
-
-    }
-
-  };
-
-  const copyToClipboard = (text) => {
-    navigator.clipboard.writeText(text);
-    alert("SQL Query copied to clipboard!");
-  };
-
-  // --- RENDER HELPERS ---
-
-  const renderWelcomeDashboard = () => {
-    const suggestions = [
-      "What are the top 10 revenue-generating customers?",
-      "Show sales distribution by country",
-      "Which products have the lowest stock counts?",
-      "List transactions with unit price over $100"
-    ];
-
-    return (
-      <div style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}>
-        <div style={{ textAlign: "center", marginBottom: "40px" }}>
-          <Avatar
-            size={64}
-            icon={<DatabaseOutlined />}
-            style={{ backgroundColor: "#4f46e5", marginBottom: "16px" }}
-          />
-          <Title level={2} style={{ margin: 0, fontWeight: 800, color: "#1e293b" }}>
-            Conversational AI Engine
-          </Title>
-          <Paragraph type="secondary" style={{ fontSize: "16px", marginTop: "8px" }}>
-            Query your Sales database in natural English. Ask questions about revenue, customer transactions, stock items, or performance stats.
-          </Paragraph>
+      ]
+    },
+    { type: "divider" },
+    { key: "logout", label: "Logout", icon: <LogoutOutlined />, danger: true, onClick: handleLogout }
+  ];
+
+  return (
+    <Layout style={{ minHeight: "100vh", background: "var(--bg-layout)" }}>
+      {/* Sidebar Navigation */}
+      <Sider
+        width={240}
+        style={{
+          background: "var(--bg-sidebar)",
+          borderRight: "1px solid var(--border-color)",
+          position: "fixed",
+          height: "100vh",
+          left: 0,
+          top: 0,
+          zIndex: 100,
+          overflowY: "auto"
+        }}
+      >
+        <div style={{ padding: "20px", borderBottom: "1px solid var(--border-color)", display: "flex", alignItems: "center", gap: "10px" }}>
+          <Avatar style={{ backgroundColor: "#4f46e5" }} icon={<DatabaseOutlined />} />
+          <div style={{ display: "flex", flexDirection: "column" }}>
+            <span style={{ color: "var(--text-main)", fontWeight: 700, fontSize: "14px", lineHeight: 1.2 }}>Retail Analytics</span>
+            <span style={{ color: "var(--text-muted)", fontSize: "10px", fontWeight: 600 }}>ENTERPRISE PLATFORM</span>
+          </div>
         </div>
 
-        {/* Dashboard Usage Stats Overview */}
-        <Row gutter={[16, 16]} style={{ marginBottom: "32px" }}>
-          <Col span={8}>
-            <Card bordered size="small" style={{ borderRadius: "10px", textAlign: "center" }}>
-              <Statistic title="Current Dataset" value="Online Retail" prefix={<DatabaseOutlined style={{ color: "#3b82f6" }} />} valueStyle={{ fontSize: "16px", fontWeight: 700 }} />
-            </Card>
-          </Col>
-          <Col span={8}>
-            <Card bordered size="small" style={{ borderRadius: "10px", textAlign: "center" }}>
-              <Statistic title="Connected Rows" value={541909} valueStyle={{ fontSize: "16px", fontWeight: 700 }} />
-            </Card>
-          </Col>
-          <Col span={8}>
-            <Card bordered size="small" style={{ borderRadius: "10px", textAlign: "center" }}>
-              <Statistic title="Security Policies" value="Active (RLS)" prefix={<CheckCircleOutlined style={{ color: "#10b981" }} />} valueStyle={{ fontSize: "16px", fontWeight: 700 }} />
-            </Card>
-          </Col>
-        </Row>
+        <Menu
+          theme={resolvedTheme}
+          mode="inline"
+          selectedKeys={[location.pathname]}
+          items={menuItems}
+          style={{ background: "transparent", border: "none", padding: "12px 8px" }}
+          className="dark-menu"
+        />
+      </Sider>
 
-        {/* Suggestion Cards */}
-        <Title level={4} style={{ marginBottom: "16px", color: "#334155" }}>
-          Suggested Retail Analytics Queries
-        </Title>
-        <Row gutter={[12, 12]}>
-          {suggestions.map((sug, i) => (
-            <Col span={12} key={i}>
-              <Card
-                hoverable
-                onClick={() => askQuestion(sug)}
-                bodyStyle={{ padding: "16px" }}
-                style={{
-                  borderRadius: "10px",
-                  border: "1px solid #e2e8f0",
-                  height: "100%",
-                  transition: "all 0.2s"
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <Text style={{ fontSize: "13.5px", fontWeight: 500, color: "#475569" }}>{sug}</Text>
-                  <ArrowRightOutlined style={{ color: "#6366f1", marginLeft: "8px" }} />
-                </div>
-              </Card>
-            </Col>
-          ))}
-        </Row>
-
-        {/* Small Platform Guide Info */}
-        <Card
-          size="small"
+      {/* Main Body */}
+      <Layout style={{ marginLeft: 240, background: "var(--bg-layout)" }}>
+        {/* Top Header */}
+        <Header
           style={{
-            marginTop: "32px",
-            backgroundColor: "#f8fafc",
-            borderRadius: "10px",
-            border: "1px dashed #cbd5e1"
+            background: "var(--bg-header)",
+            borderBottom: "1px solid var(--border-color)",
+            padding: "0 24px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            height: "64px",
+            position: "sticky",
+            top: 0,
+            zIndex: 99
           }}
         >
-          <Space>
-            <AlertOutlined style={{ color: "#64748b" }} />
-            <Text type="secondary" style={{ fontSize: "12px" }}>
-              <b>Analyst Access:</b> Under Column-Level Security (CLS), customer email identifiers are automatically masked. SQL generated is inspectable by Administrators only.
-            </Text>
+          {/* Company tenant selector */}
+          <Space size="middle">
+            {role === "SUPER_ADMIN" ? (
+              <Select 
+                value={selectedCompanyId} 
+                onChange={handleCompanyChange} 
+                style={{ width: 200 }}
+                dropdownStyle={{ background: "var(--bg-card)" }}
+              >
+                {companies.map(c => (
+                  <Option key={c.company_id} value={c.company_id}>{c.company_name}</Option>
+                ))}
+              </Select>
+            ) : (
+              <span style={{ color: "var(--text-main)", fontWeight: 600 }}>
+                {userInfo?.company_name || userInfo?.company || "Enterprise Corp"}
+              </span>
+            )}
+            {userInfo?.role && (
+              <Tag color={(userInfo.role.toUpperCase() === "ADMIN" || userInfo.role.toUpperCase() === "SUPER_ADMIN") ? "volcano" : "blue"} bordered={false}>
+                {userInfo.role.toUpperCase()}
+              </Tag>
+            )}
           </Space>
+
+          {/* User & Notifications */}
+          <Space size="large">
+            <Badge count={3} size="small" style={{ backgroundColor: "#6366f1" }}>
+              <Button type="text" icon={<BellOutlined style={{ color: "var(--text-main)", fontSize: "18px" }} />} />
+            </Badge>
+
+            <Dropdown menu={{ items: userDropdownItems }} trigger={["click"]}>
+              <Space style={{ cursor: "pointer" }}>
+                <Avatar style={{ backgroundColor: "#6366f1" }} icon={<UserOutlined />} />
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", lineHeight: 1.2 }}>
+                  <Text style={{ color: "var(--text-main)", fontSize: "13px", fontWeight: 600 }}>
+                    {userInfo?.full_name || "Enterprise User"}
+                  </Text>
+                  <Text style={{ color: "var(--text-muted)", fontSize: "11px" }}>
+                    {userInfo?.department || "Operations"}
+                  </Text>
+                </div>
+                <DownOutlined style={{ fontSize: "10px", color: "var(--text-muted)" }} />
+              </Space>
+            </Dropdown>
+          </Space>
+        </Header>
+
+        {/* Content Router Area */}
+        <Content style={{ padding: "24px", background: "var(--bg-layout)", minHeight: "calc(100vh - 64px)" }}>
+          <Routes>
+            <Route path="/assistant" element={<ChatPage API={API} token={token} userInfo={userInfo} />} />
+            <Route path="/schema" element={<SchemaDiscovery API={API} token={token} userInfo={userInfo} />} />
+            <Route path="/semantic" element={<SemanticLayer userInfo={userInfo} />} />
+
+            {(role === "ADMIN" || role === "SUPER_ADMIN") && (
+              <>
+                <Route path="/" element={<Overview API={API} token={token} />} />
+                <Route path="/architecture" element={<Architecture />} />
+                <Route path="/audit" element={<MonitoringAudit API={API} token={token} />} />
+                <Route path="/users" element={<UserManagement API={API} token={token} userInfo={userInfo} />} />
+              </>
+            )}
+
+            {role === "SUPER_ADMIN" && (
+              <>
+                <Route path="/connections" element={<DataSources API={API} token={token} />} />
+                <Route path="/prompts" element={<PromptStudio />} />
+                <Route path="/providers" element={<AIProviderConfig API={API} token={token} />} />
+                <Route path="/intents" element={<IntentConfig />} />
+                <Route path="/pipeline" element={<QueryPipelineDebugger />} />
+                <Route path="/roles" element={<RoleManagement API={API} token={token} />} />
+              </>
+            )}
+
+            <Route path="*" element={role === "ANALYST" ? <ChatPage API={API} token={token} userInfo={userInfo} /> : <Overview API={API} token={token} />} />
+          </Routes>
+        </Content>
+      </Layout>
+
+      {/* Modals */}
+      <ProfileModal visible={profileOpen} onClose={() => setProfileOpen(false)} userInfo={userInfo} />
+      <PlatformSettingsModal visible={settingsOpen} onClose={() => setSettingsOpen(false)} token={token} />
+    </Layout>
+  );
+}
+
+export default function App() {
+  const { resolvedTheme } = useTheme();
+  const {
+    loginWithRedirect,
+    isAuthenticated,
+    getAccessTokenSilently,
+    isLoading: auth0Loading
+  } = useAuth0();
+
+  const [token, setToken] = useState("");
+  const [userInfo, setUserInfo] = useState(null);
+  const [backendStatus, setBackendStatus] = useState("idle");
+
+  const fetchUserInfo = async (authToken) => {
+    setBackendStatus("loading");
+    try {
+      const activeToken = authToken || token;
+      if (!activeToken) return;
+
+      const res = await fetch(`${API}/profile`, {
+        headers: { Authorization: `Bearer ${activeToken}` }
+      });
+
+      if (res.status === 401) {
+        setBackendStatus("error");
+        return;
+      }
+
+      
+      if (res.status === 403) {
+        const body = await res.json().catch(() => ({}));
+        const detail = body.detail || "";
+        if (detail.toLowerCase().includes("inactive")) {
+          setBackendStatus("inactive");
+        } else {
+          setBackendStatus("not_provisioned");
+        }
+        return;
+      }
+
+      if (!res.ok) {
+        setBackendStatus("error");
+        return;
+      }
+
+      const data = await res.json();
+      setUserInfo(data);
+      setBackendStatus("provisioned");
+    } catch (e) {
+      console.error("Failed to load user profile", e);
+      setBackendStatus("error");
+    }
+  };
+
+  useEffect(() => {
+    const initAuth = async () => {
+      if (isAuthenticated) {
+        
+        try {
+          const auth0Token = await getAccessTokenSilently();
+          setToken(auth0Token);
+          window.appState = { token: auth0Token, userInfo: null }; // Set globally for subcomponents
+          await fetchUserInfo(auth0Token);
+        } catch (err) {
+          console.error("Auth0 token error:", err);
+          setBackendStatus("error");
+        }
+      }
+    };
+    initAuth();
+  }, [isAuthenticated, getAccessTokenSilently]); // eslint-disable-line
+
+  useEffect(() => {
+    if (userInfo) {
+      window.appState = { token, userInfo };
+    }
+  }, [userInfo, token]);
+
+  if (auth0Loading || (isAuthenticated && backendStatus === "loading") || (isAuthenticated && backendStatus === "idle")) {
+    return (
+      <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "var(--bg-layout)" }}>
+        <Spin size="large" />
+      </div>
+    );
+  }
+
+  if (backendStatus === "not_provisioned" || backendStatus === "inactive") {
+    const msg = backendStatus === "inactive"
+      ? "Your account is inactive. Contact your administrator."
+      : "Your account is not provisioned. Contact your administrator to request access.";
+    return (
+      <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "var(--bg-layout)", padding: "20px" }}>
+        <Card style={{ width: "440px", background: "var(--bg-card)", border: "1px solid var(--border-color)", textAlign: "center" }} bodyStyle={{ padding: "40px" }}>
+          <Avatar size={64} icon={<LockOutlined />} style={{ backgroundColor: "#ef4444", marginBottom: "20px" }} />
+          <Title level={3} style={{ color: "var(--text-main)" }}>Access Denied</Title>
+          <Text style={{ fontSize: "15px", display: "block", marginBottom: "24px", color: "var(--text-muted)" }}>{msg}</Text>
+          <Tag color="red">MFA · RBAC Policy enforced</Tag>
         </Card>
       </div>
     );
-  };
-  
-  const loadChatSessions = async () => {
+  }
 
-    try {
-
-      const response = await fetch(
-        "http://127.0.0.1:8000/chat-sessions",
-        {
-          headers: {
-            Authorization: `Bearer ${token}`
-          }
-        }
-      );
-
-      const data = await response.json();
-
-      if (Array.isArray(data)) {
-        setHistoryChats(data);
-      } else {
-        console.error("Invalid sessions response:", data);
-        setHistoryChats([]);
-      }
-
-    } catch (error) {
-
-      console.error(error);
-
-    }
-
+  const darkThemeTokens = {
+    colorPrimary: "#4f46e5",
+    colorBgLayout: "#030712",
+    colorBgContainer: "#111827",
+    colorBgElevated: "#1f2937",
+    colorText: "#ffffff",
+    colorTextSecondary: "#d1d5db",
+    colorBorder: "#1f2937",
+    colorSuccess: "#10b981",
+    colorWarning: "#f59e0b",
+    colorError: "#ef4444",
+    borderRadius: 8,
+    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
   };
 
-   // --- LOAD SESSION MESSAGES ---
-
-  const loadSessionMessages =
-  async (sessionId) => {
-
-      try {
-
-          const response =
-          await fetch(
-              `http://127.0.0.1:8000/chat-sessions/${sessionId}/messages`,
-              {
-                  headers: {
-                      Authorization:
-                      `Bearer ${token}`
-                  }
-              }
-          );
-
-          const data =
-              await response.json();
-
-          const formattedMessages =
-              [];
-
-          data.forEach(msg => {
-
-              if (
-                  msg.role === "USER"
-              ) {
-
-                  formattedMessages.push({
-                      role: "user",
-                      content:
-                          msg.message_text
-                  });
-
-              } else {
-
-                formattedMessages.push({
-
-                    role: "assistant",
-
-                    type:
-                        msg.sql_query
-                        ? "ANALYTICS"
-                        : "GENERAL",
-
-                    content:
-                        msg.message_text,
-
-                    business_summary:
-                        msg.business_summary,
-
-                    sql_query:
-                        msg.sql_query
-
-                });
-
-              }
-
-          });
-
-          setMessages(
-              formattedMessages
-          );
-
-          setSelectedSessionId(
-              sessionId
-          );
-
-      }
-      catch (error) {
-
-          console.error(error);
-
-      }
-
+  const lightThemeTokens = {
+    colorPrimary: "#4f46e5",
+    colorBgLayout: "#f3f4f6",
+    colorBgContainer: "#ffffff",
+    colorBgElevated: "#ffffff",
+    colorText: "#111827",
+    colorTextSecondary: "#374151",
+    colorBorder: "#e5e7eb",
+    colorSuccess: "#10b981",
+    colorWarning: "#f59e0b",
+    colorError: "#ef4444",
+    borderRadius: 8,
+    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
   };
 
   return (
     <ConfigProvider
       theme={{
-        token: {
-          colorPrimary: "#4f46e5",
-          borderRadius: 8,
-          fontFamily: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
-        }
+        algorithm: resolvedTheme === "dark" ? theme.darkAlgorithm : theme.defaultAlgorithm,
+        token: resolvedTheme === "dark" ? darkThemeTokens : lightThemeTokens
       }}
     >
-      {/* 1. LOGIN LAYOUT */}
-      {!token ? (
-        <div
-          style={{
-            minHeight: "100vh",
-            display: "flex",
-            flexDirection: "column",
-            justifyContent: "center",
-            alignItems: "center",
-            background: "linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #311042 100%)",
-            fontFamily: "Inter, sans-serif",
-            padding: "20px"
-          }}
-        >
-          <Card
+      <div className={resolvedTheme === "dark" ? "dark-theme" : "light-theme"} style={{ minHeight: "100vh" }}>
+        {!isAuthenticated || backendStatus !== "provisioned" ? (
+          <div
             style={{
-              width: "420px",
-              borderRadius: "16px",
-              boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.3), 0 10px 10px -5px rgba(0, 0, 0, 0.2)",
-              border: "1px solid rgba(255, 255, 255, 0.08)",
-              background: "rgba(15, 23, 42, 0.75)",
-              backdropFilter: "blur(12px)",
-              color: "white"
+              minHeight: "100vh",
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "center",
+              alignItems: "center",
+              background: "linear-gradient(135deg, var(--bg-layout) 0%, var(--bg-header) 50%, #1e1b4b 100%)",
+              padding: "20px"
             }}
-            bodyStyle={{ padding: "40px 30px" }}
           >
-            <div style={{ textAlign: "center", marginBottom: "30px" }}>
-              <Avatar
-                size={54}
-                icon={<DatabaseOutlined />}
-                style={{ backgroundColor: "#4f46e5", marginBottom: "12px" }}
-              />
-              <Title level={3} style={{ color: "white", margin: 0, fontWeight: 700 }}>
-                Retail AI Analytics
-              </Title>
-              <Text style={{ color: "#94a3b8", fontSize: "14px" }}>
-                Enterprise Business Intelligence Portal
-              </Text>
-            </div>
-
-            <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-              <div>
-                <Text style={{ color: "#cbd5e1", fontSize: "12px", display: "block", marginBottom: "6px" }}>Username</Text>
-                <Input
-                  size="large"
-                  placeholder="Enter employee username"
-                  prefix={<UserOutlined style={{ color: "#64748b" }} />}
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  style={{
-                    background: "rgba(30, 41, 59, 0.5)",
-                    border: "1px solid #334155",
-                    color: "white"
-                  }}
+            <Card
+              style={{
+                width: "420px",
+                borderRadius: "16px",
+                border: "1px solid var(--border-color)",
+                background: "var(--bg-card)"
+              }}
+              bodyStyle={{ padding: "40px 30px" }}
+            >
+              <div style={{ textAlign: "center", marginBottom: "30px" }}>
+                <Avatar
+                  size={54}
+                  icon={<DatabaseOutlined />}
+                  style={{ backgroundColor: "#4f46e5", marginBottom: "12px" }}
                 />
-              </div>
-
-              <div>
-                <Text style={{ color: "#cbd5e1", fontSize: "12px", display: "block", marginBottom: "6px" }}>Password</Text>
-                <Input.Password
-                  size="large"
-                  placeholder="Enter secure password"
-                  prefix={<LockOutlined style={{ color: "#64748b" }} />}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  onPressEnter={login}
-                  style={{
-                    background: "rgba(30, 41, 59, 0.5)",
-                    border: "1px solid #334155",
-                    color: "white"
-                  }}
-                />
+                <Title level={3} style={{ color: "var(--text-main)", margin: 0, fontWeight: 700 }}>
+                  Enterprise AI Portal
+                </Title>
+                <Text style={{ color: "var(--text-muted)", fontSize: "14px" }}>
+                  Executive Business Intelligence & Analytics
+                </Text>
               </div>
 
               <Button
                 type="primary"
                 size="large"
                 block
-                onClick={login}
-                loading={loading}
+                icon={<LockOutlined />}
+                onClick={() => loginWithRedirect({ authorizationParams: { prompt: "select_account" } })}
                 style={{
-                  marginTop: "12px",
-                  height: "45px",
+                  height: "48px",
                   fontWeight: 600,
                   borderRadius: "8px",
-                  background: "#4f46e5"
+                  background: "#4f46e5",
+                  fontSize: "15px"
                 }}
               >
-                Sign In
+                Sign In with Company SSO
               </Button>
-            </Space>
 
-            <div style={{ textAlign: "center", marginTop: "24px" }}>
-              <Tag color="purple">RBAC + CLS Protected</Tag>
-            </div>
-          </Card>
-
-          <Text style={{ color: "#64748b", fontSize: "12px", marginTop: "20px" }}>
-            Authorized Personnel Only. Connections are audited.
-          </Text>
-        </div>
-      ) : (
-        /* 2. CHAT LAYOUT (MAIN APP) */
-        <Layout style={{ minHeight: "100vh" }}>
-          {/* Side Drawer Placeholders */}
-          <Sider
-            width={280}
-            theme="dark"
-            style={{
-              background: "#0f172a",
-              borderRight: "1px solid #1e293b",
-              display: "flex",
-              flexDirection: "column"
-            }}
-          >
-            <div style={{ padding: "20px", borderBottom: "1px solid #1e293b" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "18px" }}>
-                <Avatar icon={<DatabaseOutlined />} style={{ backgroundColor: "#4f46e5" }} />
-                <span style={{ color: "#f8fafc", fontWeight: 700, fontSize: "16px" }}>Conversational Chatbot</span>
+              <div style={{ textAlign: "center", marginTop: "24px" }}>
+                <Tag color="purple">Auth0 · MFA · RLS + CLS Protected</Tag>
               </div>
-              <Button
-                type="primary"
-                icon={<PlusOutlined />}
-                block
-                onClick={startNewChat}
-                style={{
-                  height: "40px",
-                  borderRadius: "8px",
-                  fontWeight: 600,
-                  backgroundColor: "#4f46e5"
-                }}
-              >
-                New Chat
-              </Button>
-            </div>
-
-            {/* Chat History Placeholder Area */}
-            <div style={{ flex: 1, overflowY: "auto", padding: "12px 8px" }}>
-              <div style={{ padding: "0 8px 8px 8px" }}>
-                <Text style={{ color: "#64748b", fontSize: "11px", fontWeight: 600, letterSpacing: "1px" }}>CHAT HISTORY</Text>
-              </div>
-
-              <List
-                size="small"
-                dataSource={historyChats}
-                renderItem={(item) => (
-                  <div
-                    // onClick={() => loadHistoryChat(item)}
-                    onClick={() =>loadSessionMessages(item.id)}
-
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      padding: "10px 12px",
-                      borderRadius: "6px",
-                      cursor: "pointer",
-                      marginBottom: "4px",
-                      transition: "all 0.2s",
-                      backgroundColor: "transparent",
-                    }}
-                    className="history-chat-item"
-                  >
-                    <Space size="small">
-                      <MessageOutlined style={{ color: "#94a3b8", fontSize: "14px" }} />
-                      <Text style={{ color: "#cbd5e1", fontSize: "13px" }} ellipsis={{ tooltip: item.session_name }}>
-                        {item.session_name}
-                      </Text>
-                    </Space>
-                    
-                    <Space className="history-actions" size={2}>
-                      <Tooltip title="Rename Chat">
-                        <Button
-                          type="text"
-                          size="small"
-                          icon={<EditOutlined style={{ color: "#94a3b8" }} />}
-                          onClick={(e) => handleOpenRename(item, e)}
-                        />
-                      </Tooltip>
-                      <Tooltip title="Delete Chat">
-                        <Popconfirm
-                          title="Delete this chat history?"
-                          onConfirm={(e) => deleteHistoryChat(item.id, e)}
-                          onCancel={(e) => e.stopPropagation()}
-                          okText="Delete"
-                          cancelText="Cancel"
-                        >
-                          <Button
-                            type="text"
-                            size="small"
-                            danger
-                            icon={<DeleteOutlined />}
-                            onClick={(e) => e.stopPropagation()}
-                          />
-                        </Popconfirm>
-                      </Tooltip>
-                    </Space>
-                  </div>
-                )}
-              />
-            </div>
-
-            {/* Sidebar User Footer */}
-            <div
-              style={{
-                padding: "16px",
-                borderTop: "1px solid #1e293b",
-                background: "#0b0f19",
-                display: "flex",
-                alignItems: "center",
-                gap: "12px"
-              }}
-            >
-              <Avatar style={{ backgroundColor: userInfo?.role?.toUpperCase() === "ADMIN" ? "#ef4444" : "#3b82f6" }} icon={<UserOutlined />} />
-              <div style={{ display: "flex", flexDirection: "column", overflow: "hidden" }}>
-                <Text style={{ color: "#f8fafc", fontWeight: 600, fontSize: "13px" }} ellipsis>
-                  {userInfo?.full_name}
-                </Text>
-                <Text style={{ color: "#64748b", fontSize: "11px" }} ellipsis>
-                  {userInfo?.department} • {userInfo?.role}
-                </Text>
-              </div>
-            </div>
-          </Sider>
-
-          <Layout>
-            <Header
-              openProfile={() => setShowProfile(true)}
-              openUserManagement={() => {
-                loadUsers();
-                setShowUserManagement(true);
-              }}
-              // onOpenStats={() => setShowStats(true)}
-              // onOpenCharts={() => setShowCharts(true)}
-            />
-
-            <Content
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                height: "calc(100vh - 64px)",
-                background: "#f8fafc",
-                position: "relative"
-              }}
-            >
-              {/* Message Display Area */}
-              <div
-                style={{
-                  flex: 1,
-                  overflowY: "auto",
-                  padding: "24px 16px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "24px"
-                }}
-              >
-                {messages.length === 0 ? (
-                  renderWelcomeDashboard()
-                ) : (
-                  <div style={{ maxWidth: "850px", width: "100%", margin: "0 auto" }}>
-                    {messages.map((msg) => {
-                      const isUser = msg.role === "user";
-
-                      return (
-                        <div
-                          key={msg.id}
-                          style={{
-                            display: "flex",
-                            justifyContent: isUser ? "flex-end" : "flex-start",
-                            marginBottom: "20px"
-                          }}
-                        >
-                          {/* User Message */}
-                          {isUser ? (
-                            <div
-                              style={{
-                                maxWidth: "70%",
-                                backgroundColor: "#4f46e5",
-                                color: "white",
-                                padding: "12px 18px",
-                                borderRadius: "18px 18px 2px 18px",
-                                boxShadow: "0 2px 8px rgba(79, 70, 229, 0.25)"
-                              }}
-                            >
-                              <Text style={{ color: "white", fontSize: "14.5px" }}>{msg.content}</Text>
-                            </div>
-                          ) : (
-                            /* AI Assistant Response Card */
-                            <div style={{ width: "100%", maxWidth: "85%" }}>
-                              {msg.error ? (
-
-                                  <Alert
-                                      message="Security Policy Error"
-                                      description={msg.content}
-                                      type="error"
-                                      showIcon
-                                      style={{
-                                          borderRadius: "12px",
-                                          boxShadow: "0 2px 8px rgba(0,0,0,0.05)"
-                                      }}
-                                  />
-
-                              ) : msg.type === "GENERAL" ? (
-
-                                  <Card
-                                      style={{
-                                          borderRadius: "12px",
-                                          boxShadow: "0 4px 12px rgba(0,0,0,0.05)",
-                                          border: "1px solid #e2e8f0"
-                                      }}
-                                  >
-                                      <Space>
-                                          <Avatar
-                                              style={{
-                                                  backgroundColor: "#818cf8"
-                                              }}
-                                              icon={<SmileOutlined />}
-                                          />
-
-                                          <div>
-                                              <Text strong>
-                                                  AI Assistant
-                                              </Text>
-
-                                              <div style={{ marginTop: "8px" }}>
-                                                  {msg.content}
-                                              </div>
-                                          </div>
-
-                                      </Space>
-                                  </Card>
-
-                              ) : (
-
-                                  <Card
-                                  style={{
-                                    borderRadius: "12px",
-                                    boxShadow: "0 4px 12px rgba(0,0,0,0.05)",
-                                    border: "1px solid #e2e8f0"
-                                  }}
-                                  bodyStyle={{ padding: "20px" }}
-                                >
-                                  {/* AI Header */}
-                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
-                                    <Space>
-                                      <Avatar style={{ backgroundColor: "#818cf8" }} icon={<SmileOutlined />} />
-                                      <div>
-                                        <Text strong style={{ color: "#1e293b", fontSize: "14px" }}>AI Business Assistant</Text>
-                                        <div style={{ fontSize: "11px", color: "#94a3b8" }}>Structured Insight Report</div>
-                                      </div>
-                                    </Space>
-                                    <Button
-                                      type="primary"
-                                      icon={<FileExcelOutlined />}
-                                      onClick={() => downloadExcel(msg.content, msg.business_summary, msg.data)}
-                                      style={{ backgroundColor: "#10b981", borderColor: "#10b981", borderRadius: "6px" }}
-                                    >
-                                      Export Excel
-                                    </Button>
-                                  </div>
-
-                                  {/* Insight summary */}
-                                  <div style={{ backgroundColor: "#f5f7ff", padding: "16px", borderRadius: "8px", marginBottom: "16px" }}>
-                                    <Title level={5} style={{ margin: "0 0 8px 0", color: "#4f46e5" }}>Business Insight Summary</Title>
-                                    <Paragraph style={{ margin: 0, fontSize: "14px", lineHeight: "1.6", color: "#334155" }}>
-                                      {msg.business_summary}
-                                    </Paragraph>
-                                  </div>
-
-                                  {/* Expandable Sections */}
-                                  <Collapse ghost style={{ border: "none" }} expandIconPosition="end">
-                                    {/* SQL Code block (ADMIN Only) */}
-                                    {userInfo?.role?.toUpperCase() === "ADMIN" && msg.sql_query && (
-                                      <Panel
-                                        header={<Space style={{ fontWeight: 600, color: "#475569" }}><CodeOutlined />View Generated SQL Query</Space>}
-                                        key="sql"
-                                        style={{ borderBottom: "1px solid #f1f5f9" }}
-                                      >
-                                        <div style={{ position: "relative" }}>
-                                          <pre
-                                            style={{
-                                              backgroundColor: "#0f172a",
-                                              color: "#38bdf8",
-                                              padding: "14px",
-                                              borderRadius: "6px",
-                                              overflowX: "auto",
-                                              fontFamily: "Consolas, monospace",
-                                              fontSize: "12.5px"
-                                            }}
-                                          >
-                                            {msg.sql_query}
-                                          </pre>
-                                          <Button
-                                            size="small"
-                                            icon={<CopyOutlined />}
-                                            onClick={() => copyToClipboard(msg.sql_query)}
-                                            style={{ position: "absolute", right: "10px", top: "10px" }}
-                                          >
-                                            Copy
-                                          </Button>
-                                        </div>
-                                      </Panel>
-                                    )}
-
-                                    {/* Data Table */}
-                                    {msg.data !== undefined && msg.data !== null && (
-                                      <Panel
-                                        header={
-                                          <Space style={{ fontWeight: 600, color: "#475569" }}>
-                                            <DatabaseOutlined />
-                                            View Execution Raw Data {Array.isArray(msg.data) ? `(${msg.data.length} rows)` : ""}
-                                          </Space>
-                                        }
-                                        key="data"
-                                        style={{ borderBottom: "none" }}
-                                      >
-                                        {Array.isArray(msg.data) && msg.data.length > 0 ? (
-                                          <Table
-                                            dataSource={msg.data}
-                                            columns={Object.keys(msg.data[0]).map((key) => ({
-                                              title: key,
-                                              dataIndex: key,
-                                              key: key,
-                                              render: (val) => String(val)
-                                            }))}
-                                            rowKey={(row, i) => i.toString()}
-                                            pagination={{ pageSize: 5, size: "small" }}
-                                            size="small"
-                                            bordered
-                                            scroll={{ x: true }}
-                                            style={{ marginTop: "10px" }}
-                                          />
-                                        ) : (
-                                          <Text type="secondary">No execution rows were returned for this query.</Text>
-                                        )}
-                                      </Panel>
-                                    )}
-                                  </Collapse>
-                                </Card>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-
-                    {/* AI Loading state */}
-                    {loading && (
-                      <div style={{ display: "flex", justifyContent: "flex-start", marginBottom: "20px" }}>
-                        <Card
-                          style={{
-                            borderRadius: "12px",
-                            boxShadow: "0 4px 12px rgba(0,0,0,0.05)",
-                            border: "1px solid #e2e8f0",
-                            maxWidth: "85%",
-                            width: "100%"
-                          }}
-                        >
-                          <Space align="start">
-                            <Avatar icon={<LoadingOutlined />} style={{ backgroundColor: "#818cf8" }} />
-                            <div>
-                              <Text strong style={{ display: "block" }}>AI Database Assistant</Text>
-                              <Text type="secondary" style={{ fontSize: "13px" }}>
-                                <Spin size="small" style={{ marginRight: 8 }} />
-                                Parsing natural language request, building SQL execution tree...
-                              </Text>
-                            </div>
-                          </Space>
-                        </Card>
-                      </div>
-                    )}
-                    <div ref={messagesEndRef} />
-                  </div>
-                )}
-              </div>
-
-              {/* Fixed Bottom Input Area */}
-              <div
-                style={{
-                  padding: "16px 24px",
-                  background: "#ffffff",
-                  borderTop: "1px solid #e2e8f0"
-                }}
-              >
-                <div style={{ maxWidth: "850px", margin: "0 auto", position: "relative" }}>
-                  <Input.Search
-                    placeholder="Ask a retail business question... (e.g. show sales trend, find high profit items)"
-                    enterButton={
-                      <Button type="primary" icon={<SendOutlined />} disabled={loading}>
-                        Send
-                      </Button>
-                    }
-                    size="large"
-                    value={question}
-                    onChange={(e) => setQuestion(e.target.value)}
-                    onSearch={() => askQuestion()}
-                    disabled={loading}
-                    style={{ borderRadius: "8px" }}
-                  />
-                  <div style={{ textAlign: "center", marginTop: "8px" }}>
-                    <Text type="secondary" style={{ fontSize: "11px" }}>
-                      AI models can hallucinate. Cross-reference generated SQL queries with enterprise database rules.
-                    </Text>
-                  </div>
-                </div>
-              </div>
-            </Content>
-          </Layout>
-
-          {/* Modal Components */}
-          <ProfileModal
-            visible={showProfile}
-            onClose={() => setShowProfile(false)}
-            userInfo={userInfo}
-          />
-
-          <UserManagementModal
-            visible={showUserManagement}
-            onClose={() => setShowUserManagement(false)}
-            users={users}
-            loadUsers={loadUsers}
-            onCreateUser={createUser}
-            onUpdateUser={updateUser}
-            onToggleStatus={toggleUserStatus}
-          />
-
-          {/* <StatsDrawer
-            visible={showStats}
-            onClose={() => setShowStats(false)}
-          /> */}
-
-          {/* <ChartsDrawer
-            visible={showCharts}
-            onClose={() => setShowCharts(false)}
-          /> */}
-
-          {/* Chat Rename Modal (Placeholder Action) */}
-          <Modal
-            title="Rename Chat History Thread"
-            open={isRenameModalOpen}
-            onOk={saveRenameChat}
-            onCancel={() => setIsRenameModalOpen(false)}
-            okText="Save"
-          >
-            <Input
-              value={renameChatName}
-              onChange={(e) => setRenameChatName(e.target.value)}
-              placeholder="Enter new chat thread name"
-              style={{ marginTop: 10 }}
-            />
-          </Modal>
-        </Layout>
-      )}
+            </Card>
+          </div>
+        ) : (
+          <BrowserRouter>
+            <MainAppLayout token={token} userInfo={userInfo} />
+          </BrowserRouter>
+        )}
+      </div>
     </ConfigProvider>
   );
 }
-
-export default App;

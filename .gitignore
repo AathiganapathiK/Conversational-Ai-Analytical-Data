@@ -7,6 +7,9 @@ __pycache__
 venv
 /build
 /public
+/venv
+
+/.vscode
 
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
@@ -33,3 +36,8 @@ yarn-debug.log*
 yarn-error.log*
 /package
 /archive.zip
+/Tree structure/
+
+run_project.bat
+
+/docs

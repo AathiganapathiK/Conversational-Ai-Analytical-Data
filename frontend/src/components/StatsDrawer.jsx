@@ -26,7 +26,7 @@ function StatsDrawer({ visible, onClose }) {
         style={{ marginBottom: "20px", borderRadius: "8px" }}
       />
 
-      <Paragraph style={{ color: "#64748b", marginBottom: "20px" }}>
+      <Paragraph style={{ color: "var(--text-muted)", marginBottom: "20px" }}>
         Monitor API requests, data query efficiency, and active session telemetry.
       </Paragraph>
 
@@ -63,7 +63,7 @@ function StatsDrawer({ visible, onClose }) {
               prefix={<DatabaseOutlined style={{ color: "#f59e0b" }} />}
               valueStyle={{ fontSize: "18px", fontWeight: 700 }}
             />
-            <Text type="secondary" style={{ fontSize: "11px" }}>online_retail rows</Text>
+            <Text type="secondary" style={{ fontSize: "11px" }}>AdventureWorks rows</Text>
           </Card>
         </Col>
         <Col span={12}>
@@ -81,7 +81,7 @@ function StatsDrawer({ visible, onClose }) {
 
       <Divider style={{ margin: "24px 0" }} />
 
-      <Title level={5} style={{ marginBottom: "16px", color: "#1e293b" }}>Token & LLM Telemetry</Title>
+      <Title level={5} style={{ marginBottom: "16px", color: "var(--text-main)" }}>Token & LLM Telemetry</Title>
       
       <Space direction="vertical" style={{ width: "100%" }} size="middle">
         <div>
@@ -111,16 +111,16 @@ function StatsDrawer({ visible, onClose }) {
 
       <Divider style={{ margin: "24px 0" }} />
 
-      <Title level={5} style={{ marginBottom: "12px", color: "#1e293b" }}>RBAC Policy Enforcement</Title>
+      <Title level={5} style={{ marginBottom: "12px", color: "var(--text-main)" }}>RBAC Policy Enforcement</Title>
       <Text type="secondary" style={{ display: "block", marginBottom: "12px" }}>
         Your user session operates under strict Row-Level Security (RLS) and Column-Level Security (CLS).
       </Text>
       
-      <Card size="small" style={{ backgroundColor: "#f8fafc", borderRadius: "8px" }}>
+      <Card size="small" style={{ backgroundColor: "var(--bg-card-inner)", border: "1px solid var(--border-color)", borderRadius: "8px" }}>
         <Space direction="vertical" size="small">
-          <Text style={{ fontSize: "12px" }}>🛡️ <b>Row-Level Filter:</b> <code>CustomerID IS NOT NULL</code></Text>
-          <Text style={{ fontSize: "12px" }}>🛡️ <b>Column Masking:</b> Active for PII (emails, names masked for Analyst role)</Text>
-          <Text style={{ fontSize: "12px" }}>⚡ <b>Caching:</b> SQL results cached for 15 mins</Text>
+          <Text style={{ fontSize: "12px", color: "var(--text-main)" }}>🛡️ <b>Row-Level Filter:</b> <code>Region IS NOT NULL</code></Text>
+          <Text style={{ fontSize: "12px", color: "var(--text-main)" }}>🛡️ <b>Column Masking:</b> Active for PII (emails, names masked for Analyst role)</Text>
+          <Text style={{ fontSize: "12px", color: "var(--text-main)" }}>⚡ <b>Caching:</b> SQL results cached for 15 mins</Text>
         </Space>
       </Card>
     </Drawer>

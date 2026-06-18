@@ -1,435 +1,515 @@
-from fastapi import FastAPI, Depends
-from sqlalchemy import text
-from auth1.rbac import require_roles
-from auth1.rbac import (analyst_required,admin_required)
-from auth1.dependencies import (get_current_user)
-from auth1.password_utils import hash_password
-from database import engine
-import os,json,time
+from ai.chart_generator import generate_kpis
+from ai import chart_generator
+import os
+import json
+import time
+import logging
+
 from dotenv import load_dotenv
+from fastapi import FastAPI, Depends, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from auth import (authenticate_user, create_access_token, verify_token, verify_password)
 from fastapi.security import HTTPBearer
-from fastapi import HTTPException
-from ai.sql_validator import (validate_sql_query,enforce_row_limit)
-from ai.prompt_builder import (build_sql_prompt, build_summary_prompt)
-from ai.intent_classifier import (classify_intent)
-from ai.ai_service import (generate_sql_query,generate_business_summary)
-from ai.general_chat import ( generate_general_response )
-from services.conversation_memory import (get_history,add_exchange)
-from services.query_history_service import (save_query_history)
-from services.usage_tracking_service import (save_usage)
 from fastapi.responses import StreamingResponse
-from services.export_service import (create_excel_report)
-from security.rls_injector import (apply_rls)
-from security.cls_validator import (validate_cls)
+from pydantic import BaseModel
+from sqlalchemy import text
+
+from auth.dependencies import get_current_user
+from auth.tenant_dependency import (get_tenant_context)
+from database import engine
+
+from ai.sql_validator import validate_sql_query, enforce_row_limit
+from ai.prompt_builder import build_summary_prompt
+from ai.intent_classifier import classify_intent
+from ai.ai_service import generate_sql_query, generate_business_summary
+from ai.general_chat import generate_general_response
+from ai.chart_generator import generate_chart_metadata
+
+from services.conversation_memory import get_history, add_exchange
+from services.query_history_service import save_query_history
+from services.usage_tracking_service import save_usage
+from services.export_service import create_excel_report
+from services.db_service import DBService
+from services.config_service import ConfigService
+from services.auth_service import AuthService
+from services.schema_monitor_service import SchemaMonitorService
+
+# --- New Security Framework ---
+from security.rbac_service import require_permission
+from security.middleware import SecurityPipeline, AuditMiddleware
+from security.audit_service import audit_log, AuditAction
+
 from admin.user_management import router as admin_router
-from admin.user_schema import ChangePasswordRequest
-from chat.chat_sessions import (router as chat_router)   
-from services.conversation_memory import (get_history,add_exchange)
+from admin.role_management import router as role_router
+from admin.user_role_management import router as user_role_router
+from admin.provider_management import router as provider_router
+from admin.provider_credentials import router as provider_credentials_router
+from admin.connection_management import router as connection_router
 
 
-######################################################################################################################################
-app = FastAPI()
+from chat.chat_sessions import router as chat_router
+
+from configuration.config_routes import (router as config_router)
+
+load_dotenv()
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Database Schema and Isolation Initialization
+# ---------------------------------------------------------------------------
+
+def initialize_company_isolation():
+    try:
+        with engine.begin() as connection:
+            # Add company_id to user_queries
+            connection.execute(text("""
+                IF NOT EXISTS (
+                    SELECT * FROM sys.columns 
+                    WHERE object_id = OBJECT_ID('user_queries') AND name = 'company_id'
+                )
+                BEGIN
+                    ALTER TABLE user_queries ADD company_id UNIQUEIDENTIFIER NULL;
+                END
+            """))
+            # Add company_id to user_usage
+            connection.execute(text("""
+                IF NOT EXISTS (
+                    SELECT * FROM sys.columns 
+                    WHERE object_id = OBJECT_ID('user_usage') AND name = 'company_id'
+                )
+                BEGIN
+                    ALTER TABLE user_usage ADD company_id UNIQUEIDENTIFIER NULL;
+                END
+            """))
+            # Backfill legacy queries
+            connection.execute(text("""
+                UPDATE uq
+                SET uq.company_id = u.company_id
+                FROM user_queries uq
+                INNER JOIN users u ON u.employee_id = uq.employee_id
+                WHERE uq.company_id IS NULL;
+            """))
+            # Backfill legacy usage logs
+            connection.execute(text("""
+                UPDATE uu
+                SET uu.company_id = u.company_id
+                FROM user_usage uu
+                INNER JOIN users u ON u.employee_id = uu.employee_id
+                WHERE uu.company_id IS NULL;
+            """))
+    except Exception as e:
+        logger.error(f"Error initializing company isolation schemas: {e}")
+
+initialize_company_isolation()
+
+def validate_prompt_tables_in_metadata():
+    try:
+        from ai.schema_loader import ALLOWED_TABLES
+        with engine.connect() as conn:
+            result = conn.execute(text("SELECT schema_name, table_name FROM schema_tables")).fetchall()
+            metadata_tables = {f"{row._mapping['schema_name']}.{row._mapping['table_name']}" for row in result}
+            
+        missing_tables = ALLOWED_TABLES - metadata_tables
+        if missing_tables:
+            msg = f"[STARTUP VALIDATION ERROR] The following required prompt tables are missing from database schema_tables metadata: {', '.join(missing_tables)}. Please run schema sync."
+            logger.error(msg)
+            print(msg)
+        else:
+            msg = "Startup validation passed: all required prompt tables exist in database metadata."
+            logger.info(msg)
+            print(msg)
+    except Exception as e:
+        msg = f"Error during startup prompt tables validation: {e}"
+        logger.error(msg)
+        print(msg)
+
+validate_prompt_tables_in_metadata()
+
+
+SchemaMonitorService.start()
+
+
+# ---------------------------------------------------------------------------
+# Application setup
+# ---------------------------------------------------------------------------
+
+app = FastAPI(
+    title="Enterprise Conversational AI API",
+    description="Auth0-authenticated, RBAC/CLS/RLS-enforced analytics backend.",
+    version="2.0.0",
+)
+
+_frontend_origin = os.getenv("FRONTEND_ORIGIN", "http://localhost:3000")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[_frontend_origin],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Company-ID"],
 )
+
+# Audit middleware — logs all requests
+app.add_middleware(AuditMiddleware)
 
 security = HTTPBearer()
 
 
-def save_chat_message(
-    session_id,
-    role,
-    message_text,
-    sql_query=None,
-    business_summary=None,
-    result_data=None
-):
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+def _save_chat_message(
+    session_id: int,
+    role: str,
+    message_text: str,
+    sql_query: str | None = None,
+    business_summary: str | None = None,
+    result_data: str | None = None,
+    chart_metadata: str | None = None,
+) -> None:
+
     with engine.begin() as connection:
+        print("SAVING CHART:")
+        print(chart_metadata)
         connection.execute(
             text("""
-            INSERT INTO chat_messages
-            (
-                session_id,
-                role,
-                message_text,
-                sql_query,
-                business_summary,
-                result_data
-            )
-            VALUES
-            (
-                :session_id,
-                :role,
-                :message_text,
-                :sql_query,
-                :business_summary,
-                :result_data
-            )
+                INSERT INTO chat_messages
+                (
+                    session_id,
+                    role,
+                    message_text,
+                    sql_query,
+                    business_summary,
+                    result_data,
+                    chart_metadata
+                )
+                VALUES
+                (
+                    :session_id,
+                    :role,
+                    :message_text,
+                    :sql_query,
+                    :business_summary,
+                    :result_data,
+                    :chart_metadata
+                )
             """),
             {
-                "session_id": session_id,
-                "role": role,
-                "message_text": message_text,
-                "sql_query": sql_query,
+                "session_id":       session_id,
+                "role":             role,
+                "message_text":     message_text,
+                "sql_query":        sql_query,
                 "business_summary": business_summary,
-                "result_data": result_data
-            }
+                "result_data":      result_data,
+                "chart_metadata":   chart_metadata,
+            },
         )
-######################################################################################################################################
+
+# ---------------------------------------------------------------------------
+# Health / auth test
+# ---------------------------------------------------------------------------
 
 @app.get("/")
 def home():
     return {"message": "Retail AI Backend Running"}
 
-######################################################################################################################################
 
-@app.post("/login")
-def login(username: str, password: str):
+@app.get("/auth-test")
+def auth_test(user: dict = Depends(get_current_user)):
+    """Returns the authenticated user's DB-loaded profile. Use for smoke-testing."""
+    return user
 
-    user = authenticate_user(
-        username,
-        password
+@app.get("/tenant-test")
+def tenant_test(
+    tenant=Depends(
+        get_tenant_context
     )
+):
+    return tenant
 
-    if user is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid username or password"
-        )
-
-    if not user["is_active"]:
-        raise HTTPException(
-            status_code=403,
-            detail="User account is inactive. Contact your Admin"
-        )
-        
-
-
-    token = create_access_token(
-        data={
-            "sub": str(user["username"]),
-            "employee_id": str(user["employee_id"]),
-            "role": str(user["role"]),
-            "department": str(user["department"]),
-            "company": str(user["company"])
+@app.get("/health/db")
+def health_db():
+    """Test database connection. No authentication required."""
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return {
+            "status": "✓ Database connection successful",
+            "database": "healthy"
         }
-    )
-
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "user": {
-            "employee_id": user["employee_id"],
-            "official_email": user["official_email"],
-            "full_name": user["full_name"],
-            "role": user["role"],
-            "department": user["department"],
-            "company": user["company"],
-            "must_change_password":
-                user["must_change_password"]
+    except Exception as e:
+        return {
+            "status": "✗ Database connection failed",
+            "error": str(e),
+            "database": "unhealthy"
         }
-    }
-######################################################################################################################################
+    
+@app.get("/test/query")
+def test_query(
+    question: str,
+    user: dict = Depends(require_permission("system:debug"))
+):
+    """Test endpoint for queries. Requires system:debug permission."""
+    try:
+        intent = classify_intent(question)
 
+        if intent == "GENERAL":
+            response = generate_general_response(question)
+        else:
+            response = generate_sql_query(question)
+
+        return {
+            "question": question,
+            "intent": intent,
+            "response": response,
+        }
+    except Exception as e:
+        return {"error": str(e), "question": question}
+
+
+@app.post("/test/sql")
+def test_sql(
+    sql_query: str,
+    user: dict = Depends(require_permission("system:debug")),
+):
+    """Execute raw SQL query directly. Requires system:debug permission."""
+    try:
+        with engine.connect() as connection:
+            result = connection.execute(text(sql_query))
+            rows = result.fetchall()
+            columns = result.keys()
+            data = [dict(row._mapping) for row in rows]
+
+            return {
+                "success": True,
+                "query": sql_query,
+                "row_count": len(data),
+                "columns": list(columns),
+                "data": data,
+            }
+    except Exception as e:
+        return {"success": False, "query": sql_query, "error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# Analytics — /ask
+# ---------------------------------------------------------------------------
 
 @app.get("/ask")
 def ask_question(
     question: str,
     session_id: int,
-    user = Depends(analyst_required)
+    request: Request,
+    user: dict = Depends(require_permission("chat:query")),
 ):
-    
-    with engine.begin() as connection:
+    client_ip = request.client.host if request.client else None
 
+    # Validate session access
+    with engine.connect() as connection:
+        session_row = connection.execute(
+            text("SELECT employee_id, company_id FROM chat_sessions WHERE id = :session_id"),
+            {"session_id": session_id}
+        ).fetchone()
+
+    if not session_row:
+        raise HTTPException(status_code=404, detail="Chat session not found")
+
+    session_row = dict(session_row._mapping)
+    caller_role = user.get("role", "").upper()
+
+    if str(session_row["company_id"]) != str(user["company_id"]):
+        raise HTTPException(status_code=403, detail="Access denied: chat session belongs to another company.")
+
+    if caller_role != "SUPER_ADMIN" and session_row["employee_id"] != user["employee_id"]:
+        raise HTTPException(status_code=403, detail="Access denied: chat session belongs to another user.")
+
+    # Persist user message
+    with engine.begin() as connection:
         connection.execute(
             text("""
-            INSERT INTO chat_messages
-            (
-                session_id,
-                role,
-                message_text
-            )
-            VALUES
-            (
-                :session_id,
-                'USER',
-                :message_text
-            )
+                INSERT INTO chat_messages (session_id, role, message_text)
+                VALUES (:session_id, 'USER', :message_text)
             """),
-            {
-                "session_id":
-                    session_id,
-
-                "message_text":
-                    question
-            }
+            {"session_id": session_id, "message_text": question},
         )
 
-
-    # if not is_analytics_query(
-    #     question
-    # ):
-
-    #     response_text = (
-    #         generate_general_response(
-    #             question
-    #         )
-    #     )
-
-    #     save_chat_message(
-    #         session_id=session_id,
-    #         role="ASSISTANT",
-    #         message_text=response_text,
-    #         sql_query=None,
-    #         business_summary=None
-    #     )
-
-    #     return {
-    #         "type": "GENERAL",
-    #         "message": response_text
-    #     }
-    intent = classify_intent(
-        question
-    )
-
-    print("Intent =", intent)
+    # Classify intent
+    intent = classify_intent(question, company_id=user["company_id"])
 
     if intent == "GENERAL":
-
-        response_text = (
-            generate_general_response(
-                question
-            )
-        )
-
-        save_chat_message(
+        response_text = generate_general_response(question)
+        _save_chat_message(
             session_id=session_id,
             role="ASSISTANT",
             message_text=response_text,
-            sql_query=None,
-            business_summary=None
         )
+        audit_log(
+            user_id=user["employee_id"],
+            action_type=AuditAction.CHAT_QUERY,
+            resource="/ask",
+            query_text=question,
+            status="SUCCESS",
+            ip_address=client_ip,
+            metadata={"intent": "GENERAL"},
+        )
+        return {"type": "GENERAL", "message": response_text}
 
-        return {
-            "type": "GENERAL",
-            "message": response_text
-        }
-        
-    history = get_history(
-        user["employee_id"],
-        str(session_id)
-    )
+    # --- Security Pipeline: RLS → CLS → Audit ---
+    pipeline = SecurityPipeline(user, ip_address=client_ip)
 
-    sql_response = generate_sql_query(
-        question,
-        history
-    )
+    # Analytics path
+    history = get_history(user["employee_id"], str(session_id))
 
-    sql_query = sql_response[
-        "sql_query"
-    ]
-
-    sql_usage = sql_response[
-        "usage"
-    ]
+    sql_response = generate_sql_query(question, history, company_id=user["company_id"])
+    sql_query    = sql_response["sql_query"]
+    sql_usage    = sql_response["usage"]
 
     save_usage(
-        user["employee_id"],
-        session_id,
-        "SQL_GENERATION",
-        sql_usage.prompt_tokens,
-        sql_usage.completion_tokens,
-        sql_usage.total_tokens,
-        0
+        user["employee_id"], session_id, "SQL_GENERATION",
+        sql_usage.prompt_tokens, sql_usage.completion_tokens,
+        sql_usage.total_tokens, 0, user["company_id"]
     )
-    # CLS validation
 
-    is_allowed, message = validate_cls(
-        sql_query,
-        user["role"]
-    )
+    # CLS validation (pre-execution)
+    is_allowed, cls_message = pipeline.validate_cls(sql_query)
 
     if not is_allowed:
-
         save_query_history(
-            user["employee_id"],
-            session_id,
-            question,
-            sql_query,
-            "CLS_BLOCKED",
-            0
+            user["employee_id"], session_id, question,
+            sql_query, "CLS_BLOCKED", 0, user["company_id"]
         )
+        return {"error": cls_message}
 
-        return {
-            "error": message
-        }
-
-    # RLS injection
-
-    sql_query = apply_rls(
-        sql_query,
-        user["department"]
-    )
-
-    # Validate SQL query
+    # SQL safety validation
     is_valid, validation_message = validate_sql_query(sql_query)
 
     if not is_valid:
-
         save_query_history(
-            user["employee_id"],
-            session_id,
-            question,
-            sql_query,
-            "SQL_VALIDATION_FAILED",
-            0
+            user["employee_id"], session_id, question,
+            sql_query, "SQL_VALIDATION_FAILED", 0, user["company_id"]
         )
+        return {"error": validation_message}
 
-        return {
-            "error": validation_message
-        }
-
-    # Enforce TOP limit
+    # Enforce row limit
     sql_query = enforce_row_limit(sql_query)
+
+    # RLS injection (database-driven)
+    sql_query, rls_meta = pipeline.apply_rls(sql_query)
+
     start_time = time.time()
     try:
-
         with engine.connect() as connection:
             result = connection.execute(text(sql_query))
+            rows   = [dict(row._mapping) for row in result.fetchall()]
 
-            rows = [
-                dict(row._mapping)
-                for row in result.fetchall()
-            ]
+        # CLS column filtering (post-execution)
+        rows = pipeline.filter_columns(rows)
 
+        summary_response   = generate_business_summary(question, sql_query, rows, company_id=user["company_id"])
+        business_summary   = summary_response["summary"]
 
-            summary_prompt = build_summary_prompt(question, sql_query, rows)
+        chart_result = generate_chart_metadata(
+            question=question,
+            rows=rows
+        )
+        kpis = generate_kpis(rows)
 
-            summary_response = generate_business_summary(question, sql_query, rows)
-
-            business_summary = summary_response["summary"]
-
-            summary_usage = summary_response["usage"]
-
-            save_usage(
-                user["employee_id"],
-                session_id,
-                "SUMMARY_GENERATION",
-                summary_usage.prompt_tokens,
-                summary_usage.completion_tokens,
-                summary_usage.total_tokens,
-                0
+        if isinstance(
+            chart_result,
+            tuple
+        ):
+            chart_metadata, chart_rows = (
+                chart_result
             )
+        else:
+            chart_metadata = chart_result
+            chart_rows = rows
 
-            execution_time = round( time.time() - start_time, 2)
+        summary_usage      = summary_response["usage"]
 
-            result_data = json.dumps(
-                rows,
-                default=str
-            )
-
-
-            with engine.begin() as connection:
-
-                connection.execute(
-                    text("""
-                    INSERT INTO chat_messages
-                    (
-                        session_id,
-                        role,
-                        message_text,
-                        sql_query,
-                        business_summary,
-                        result_data
-                         
-                    )
-                    VALUES
-                    (
-                        :session_id,
-                        'ASSISTANT',
-                        :message_text,
-                        :sql_query,
-                        :business_summary,
-                        :result_data
-                    )
-                    """),
-                    {
-                        "session_id":
-                            session_id,
-
-                        "message_text":
-                            business_summary,
-
-                        "sql_query":
-                            sql_query,
-
-                        "business_summary":
-                            business_summary,
-
-                        "result_data":
-                            result_data
-                    }
-                )
-
-            add_exchange(
-                user["employee_id"],
-                question,
-                sql_query,
-                str(session_id)
-            )
-
-
-            save_query_history(
-                user["employee_id"],
-                session_id,
-                question,
-                sql_query,
-                "SUCCESS",
-                execution_time
-            )
-
-        return {
-            "sql_query": sql_query,
-            "data": rows,
-            "business_summary": business_summary
-
-        }
-
-    except Exception as e:
-
-        save_query_history(
-            user["employee_id"],
-            session_id,
-            question,
-            sql_query,
-            "FAILED",
-            0
+        save_usage(
+            user["employee_id"], session_id, "SUMMARY_GENERATION",
+            summary_usage.prompt_tokens, summary_usage.completion_tokens,
+            summary_usage.total_tokens, 0, user["company_id"]
         )
 
+        execution_time = round(time.time() - start_time, 2)
+        result_data    = json.dumps(rows, default=str)
+
+        chart_data = json.dumps(chart_metadata, default=str)
+
+        print("CHART DATA:")
+        print(chart_data)
+        print(type(chart_data))
+
+        _save_chat_message(
+            session_id=session_id,
+            role="ASSISTANT",
+            message_text=business_summary,
+            sql_query=sql_query,
+            business_summary=business_summary,
+            result_data=result_data,
+            chart_metadata=chart_data
+        )
+
+        add_exchange(user["employee_id"], question, sql_query, str(session_id))
+
+        save_query_history(
+            user["employee_id"], session_id, question,
+            sql_query, "SUCCESS", execution_time, user["company_id"]
+        )
+
+        # Audit: successful query
+        pipeline.audit_query(question, sql_query, status="SUCCESS",
+                             extra_metadata={"execution_time": execution_time, "rows": len(rows)})
+
         return {
-            "error": str(e)
+            "sql_query":        sql_query,
+            "data":             rows,
+            "chart_data":       chart_rows,
+            "business_summary": business_summary,
+            "chart":            chart_metadata,
+            "kpis":             kpis
         }
-######################################################################################################################################
+
+    except Exception as exc:
+        logger.error(
+            "SQL execution failed for user='%s', session=%d: %s",
+            user["official_email"], session_id, exc,
+        )
+        save_query_history(
+            user["employee_id"], session_id, question,
+            sql_query, "FAILED", 0, user["company_id"]
+        )
+        pipeline.audit_query(question, sql_query, status="FAILED",
+                             extra_metadata={"error": str(exc)})
+        return {"error": str(exc)}
+
+
+# ---------------------------------------------------------------------------
+# Export
+# ---------------------------------------------------------------------------
 
 @app.post("/export-excel")
 def export_excel(
     payload: dict,
-    user = Depends(get_current_user)
+    request: Request,
+    user: dict = Depends(require_permission("chat:export")),
 ):
-
     excel_file = create_excel_report(
         payload["question"],
         payload["summary"],
-        payload["data"]
+        payload["data"],
     )
-
+    audit_log(
+        user_id=user["employee_id"],
+        action_type=AuditAction.EXPORT,
+        resource="/export-excel",
+        query_text=payload.get("question"),
+        ip_address=request.client.host if request.client else None,
+        metadata={"rows_exported": len(payload.get("data", []))},
+    )
     return StreamingResponse(
         excel_file,
         media_type=(
@@ -437,319 +517,326 @@ def export_excel(
             "officedocument.spreadsheetml.sheet"
         ),
         headers={
-            "Content-Disposition":
-            "attachment; filename=analytics_report.xlsx"
-        }
-    )
-######################################################################################################################################
-""" GET - /admin/users Get Users
-POST - /admin/users Create User
-PUT - /admin/users/{user_id} Update User
-PATCH - /admin/users/{user_id}/status Update User Status
-"""
-
-app.include_router(admin_router)
-app.include_router(chat_router)
-
-######################################################################################################################################
-
-@app.post("/change-password")
-def change_password(
-    request: ChangePasswordRequest
-):
-
-    hashed_password = hash_password(
-        request.new_password
+            "Content-Disposition": "attachment; filename=analytics_report.xlsx"
+        },
     )
 
-    query = """
-    UPDATE users
-    SET
-        password = :password,
-        must_change_password = 0,
-        updated_at = GETDATE()
-    WHERE employee_id = :employee_id
-    """
 
-    with engine.begin() as connection:
+# ---------------------------------------------------------------------------
+# Companies (SUPER_ADMIN Switched Contexts)
+# ---------------------------------------------------------------------------
 
-        result = connection.execute(
-            text(query),
+@app.get("/companies")
+def get_companies(user: dict = Depends(get_current_user)):
+    role = user.get("role", "").upper()
+    user_roles = [r.upper() for r in user.get("user_roles", [])]
+    is_super_admin = (role == "SUPER_ADMIN" or "SUPER_ADMIN" in user_roles)
+
+    if not is_super_admin:
+        return [
             {
-                "password": hashed_password,
-                "employee_id":
-                request.employee_id
+                "company_id": user["company_id"],
+                "company_name": user["company_name"],
+                "company_code": user["company_code"]
             }
-        )
-
-    if result.rowcount == 0:
-
-        raise HTTPException(
-            status_code=404,
-            detail="User not found"
-        )
-
-    return {
-        "message":
-        "Password changed successfully"
-    }
-######################################################################################################################################
-
-@app.get("/profile")
-def get_profile(
-    user=Depends(get_current_user)
-):
+        ]
 
     with engine.connect() as connection:
-
-        query = text("""
-            SELECT
-                employee_id,
-                full_name,
-                official_email,
-                company,
-                department,
-                role,
-                location,
-                mobile_number,
-                address
-            FROM users
-            WHERE username = :username
-        """)
-
         result = connection.execute(
-            query,
-            {
-                "username":
-                user["sub"]
-            }
+            text("SELECT company_id, company_name, company_code FROM companies ORDER BY company_name")
         )
+        return [dict(row._mapping) for row in result.fetchall()]
 
+
+# ---------------------------------------------------------------------------
+# Profile
+# ---------------------------------------------------------------------------
+
+@app.get("/profile")
+def get_profile(user: dict = Depends(get_current_user)):
+    """
+    Returns the authenticated user's full profile from the DB.
+    Since get_current_user() already fetches from DB, we do a targeted
+    profile query for the extra optional fields.
+    """
+    with engine.connect() as connection:
+        result = connection.execute(
+            text("""
+                SELECT
+                    employee_id,
+                    full_name,
+                    official_email,
+                    company,
+                    department,
+                    role,
+                    location,
+                    mobile_number,
+                    address
+                FROM users
+                WHERE official_email = :email
+            """),
+            {"email": user["official_email"]},
+        )
         profile = result.fetchone()
 
-        return dict(profile._mapping)
-######################################################################################################################################
-    
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User profile not found.",
+        )
+
+    return dict(profile._mapping)
+
+
 @app.put("/profile")
 def update_profile(
     payload: dict,
-    user=Depends(get_current_user)
+    user: dict = Depends(get_current_user),
 ):
-
     with engine.begin() as connection:
-
-        query = text("""
-            UPDATE users
-            SET
-                mobile_number = :mobile_number,
-                address = :address
-            WHERE username = :username
-        """)
-
         connection.execute(
-            query,
+            text("""
+                UPDATE users
+                SET
+                    mobile_number = :mobile_number,
+                    address       = :address
+                WHERE official_email = :email
+            """),
             {
-                "mobile_number":
-                    payload["mobile_number"],
-
-                "address":
-                    payload["address"],
-
-                "username":
-                    user["sub"]
-            }
+                "mobile_number": payload.get("mobile_number"),
+                "address":       payload.get("address"),
+                "email":         user["official_email"],
+            },
         )
+    return {"message": "Profile updated successfully"}
 
-    return {
-        "message":
-        "Profile updated successfully"
-    }
-######################################################################################################################################
 
-@app.get("/test-rls")
-def test_rls(
-    user=Depends(analyst_required)
-):
-
-    sql_query = """
-    SELECT *
-    FROM sales_trans
-    """
-
-    sql_query = apply_rls(
-        sql_query,
-        user["department"]
-    )
-
-    with engine.connect() as connection:
-
-        result = connection.execute(
-            text(sql_query)
-        )
-
-        rows = [
-            dict(row._mapping)
-            for row in result.fetchall()
-        ]
-    print(user)
-
-    return {
-        "department": user["department"],
-        "role": user["role"],
-        "final_sql": sql_query,
-        "row_count": len(rows),
-        "sample_rows": rows[:5]
-    }
-
-######################################################################################################################################
-
-@app.get("/test-cls")
-def test_cls(
-    user=Depends(
-        analyst_required
-    )
-):
-
-    sql_query = """
-    SELECT
-        transaction_id,
-        sales_amount
-    FROM sales_trans
-    """
-
-    is_allowed, message = validate_cls(
-        sql_query,
-        user["role"]
-    )
-
-    if not is_allowed:
-
-        save_query_history(
-            user["employee_id"],
-            0,
-            "test_cls",
-            sql_query,
-            "CLS_BLOCKED",
-            0
-        )
-
-        return {
-            "error": message
-        }
-    
-    with engine.connect() as connection:
-
-        result = connection.execute(
-            text(sql_query)
-        )
-
-        rows = [
-            dict(row._mapping)
-            for row in result.fetchall()
-        ]
-
-    return {
-
-        "role":
-            user["role"],
-
-        "sample_rows":
-            rows[:5]
-    }
-
-###################################################################################################################################### 
-
-@app.get("/memory")
-def view_memory(
-    user=Depends(
-        analyst_required
-    )
-):
-
-    return get_history(
-        user["employee_id"],
-        "default"
-    )
-
+# ---------------------------------------------------------------------------
+# Query history
+# ---------------------------------------------------------------------------
 
 @app.get("/query-history")
-def get_query_history(
-    user=Depends(get_current_user)
-):
-
-    query = """
-    SELECT
-        id,
-        session_id,
-        question,
-        sql_query,
-        execution_status,
-        execution_time,
-        created_at
-    FROM user_queries
-    WHERE employee_id = :employee_id
-    ORDER BY created_at DESC
-    """
+def get_query_history(user: dict = Depends(require_permission("chat:history:read"))):
+    role = user.get("role", "").upper()
+    if role == "SUPER_ADMIN":
+        query = """
+            SELECT id, session_id, question, sql_query, execution_status, execution_time, created_at
+            FROM user_queries
+            WHERE company_id = :company_id
+            ORDER BY created_at DESC
+        """
+        params = {"company_id": user["company_id"]}
+    else:
+        query = """
+            SELECT id, session_id, question, sql_query, execution_status, execution_time, created_at
+            FROM user_queries
+            WHERE employee_id = :employee_id AND company_id = :company_id
+            ORDER BY created_at DESC
+        """
+        params = {"employee_id": user["employee_id"], "company_id": user["company_id"]}
 
     with engine.connect() as connection:
-
-        result = connection.execute(
-            text(query),
-            {
-                "employee_id":
-                    user["employee_id"]
-            }
-        )
-
-        rows = [
-            dict(row._mapping)
-            for row in result.fetchall()
-        ]
-
-    return rows
+        result = connection.execute(text(query), params)
+        return [dict(row._mapping) for row in result.fetchall()]
 
 
-@app.get(
-    "/query-history/{session_id}"
-)
+@app.get("/query-history/{session_id}")
 def get_session_query_history(
     session_id: int,
-    user=Depends(
-        get_current_user
-    )
+    user: dict = Depends(require_permission("chat:history:read")),
 ):
-
-    query = """
-    SELECT
-        id,
-        question,
-        sql_query,
-        execution_status,
-        execution_time,
-        created_at
-    FROM user_queries
-    WHERE
-        employee_id = :employee_id
-        AND session_id = :session_id
-    ORDER BY created_at DESC
-    """
+    role = user.get("role", "").upper()
+    if role == "SUPER_ADMIN":
+        query = """
+            SELECT id, question, sql_query, execution_status, execution_time, created_at
+            FROM user_queries
+            WHERE session_id = :session_id AND company_id = :company_id
+            ORDER BY created_at DESC
+        """
+        params = {"session_id": session_id, "company_id": user["company_id"]}
+    else:
+        query = """
+            SELECT id, question, sql_query, execution_status, execution_time, created_at
+            FROM user_queries
+            WHERE employee_id = :employee_id AND session_id = :session_id AND company_id = :company_id
+            ORDER BY created_at DESC
+        """
+        params = {"employee_id": user["employee_id"], "session_id": session_id, "company_id": user["company_id"]}
 
     with engine.connect() as connection:
+        result = connection.execute(text(query), params)
+        return [dict(row._mapping) for row in result.fetchall()]
 
-        result = connection.execute(
-            text(query),
-            {
-                "employee_id":
-                    user["employee_id"],
 
-                "session_id":
-                    session_id
-            }
-        )
+@app.get("/dashboard/query-trends")
+def get_query_trends(
+    group_by: str = "hour",
+    user: dict = Depends(require_permission("chat:history:read")),
+):
+    group_by = group_by.lower()
+    if group_by not in ("hour", "day", "week"):
+        raise HTTPException(status_code=400, detail="Invalid group_by parameter. Choose 'hour', 'day', or 'week'.")
 
-        rows = [
-            dict(row._mapping)
-            for row in result.fetchall()
-        ]
+    company_id = user["company_id"]
 
-    return rows
+    if group_by == "hour":
+        query = """
+            SELECT 
+                FORMAT(created_at, 'HH:00') AS label,
+                COUNT(id) AS query_count,
+                ROUND(COALESCE(AVG(CAST(execution_time AS FLOAT)), 0), 2) AS latency
+            FROM user_queries
+            WHERE company_id = :company_id
+              AND created_at >= DATEADD(day, -1, GETDATE())
+            GROUP BY FORMAT(created_at, 'HH:00'), DATEPART(hour, created_at)
+            ORDER BY DATEPART(hour, created_at)
+        """
+    elif group_by == "day":
+        query = """
+            SELECT 
+                FORMAT(created_at, 'yyyy-MM-dd') AS label,
+                COUNT(id) AS query_count,
+                ROUND(COALESCE(AVG(CAST(execution_time AS FLOAT)), 0), 2) AS latency
+            FROM user_queries
+            WHERE company_id = :company_id
+              AND created_at >= DATEADD(day, -7, GETDATE())
+            GROUP BY FORMAT(created_at, 'yyyy-MM-dd'), CAST(created_at AS DATE)
+            ORDER BY CAST(created_at AS DATE)
+        """
+    else: # week
+        query = """
+            SELECT 
+                CONCAT('Week ', DATEPART(week, created_at)) AS label,
+                COUNT(id) AS query_count,
+                ROUND(COALESCE(AVG(CAST(execution_time AS FLOAT)), 0), 2) AS latency
+            FROM user_queries
+            WHERE company_id = :company_id
+              AND created_at >= DATEADD(week, -4, GETDATE())
+            GROUP BY DATEPART(week, created_at)
+            ORDER BY DATEPART(week, created_at)
+        """
+
+    with engine.connect() as connection:
+        res = connection.execute(text(query), {"company_id": company_id}).fetchall()
+        rows = [dict(row._mapping) for row in res]
+
+    return {
+        "labels": [r["label"] for r in rows],
+        "query_count": [r["query_count"] for r in rows],
+        "latency": [r["latency"] for r in rows]
+    }
+
+# ---------------------------------------------------------------------------
+# Dashboard KPI endpoint
+# ---------------------------------------------------------------------------
+@app.get("/dashboard/kpis")
+def get_dashboard_kpis(user: dict = Depends(require_permission("chat:history:read"))):
+    """Return KPI metrics scoped to the user's company."""
+    company_id = user["company_id"]
+    # Total executed queries
+    total_res = engine.connect().execute(text(
+        "SELECT COUNT(*) AS total FROM user_queries WHERE company_id = :cid"
+    ), {"cid": company_id}).fetchone()
+    total_queries = total_res["total"] if total_res else 0
+
+    # Average pipeline latency for successful queries
+    avg_res = engine.connect().execute(text(
+        "SELECT AVG(CAST(execution_time AS FLOAT)) AS avg_latency FROM user_queries WHERE execution_status = 'SUCCESS' AND company_id = :cid"
+    ), {"cid": company_id}).fetchone()
+    avg_latency = round(avg_res["avg_latency"] or 0, 2)
+
+    # Success percentage
+    success_res = engine.connect().execute(text(
+        "SELECT COUNT(*) AS success_count FROM user_queries WHERE execution_status = 'SUCCESS' AND company_id = :cid"
+    ), {"cid": company_id}).fetchone()
+    success_count = success_res["success_count"] if success_res else 0
+    success_pct = (success_count / total_queries * 100) if total_queries else 0
+    success_pct = round(success_pct, 2)
+
+    # Security policy blocks (audit logs with denied actions)
+    blocks_res = engine.connect().execute(text(
+        "SELECT COUNT(*) AS blocks FROM audit_logs WHERE action_type = 'ACCESS_DENIED' AND company_id = :cid"
+    ), {"cid": company_id}).fetchone()
+    security_blocks = blocks_res["blocks"] if blocks_res else 0
+
+    return {
+        "total_queries": total_queries,
+        "avg_latency": avg_latency,
+        "success_pct": success_pct,
+        "security_blocks": security_blocks,
+    }
+# ---------------------------------------------------------------------------
+# Conversation memory
+# ---------------------------------------------------------------------------
+
+@app.get("/memory")
+def view_memory(user: dict = Depends(require_permission("chat:query"))):
+    return get_history(user["employee_id"], "default")
+
+
+# ---------------------------------------------------------------------------
+# Debug / test endpoints (RLS + CLS) — requires system:debug permission
+# ---------------------------------------------------------------------------
+
+@app.get("/test-rls")
+def test_rls(user: dict = Depends(require_permission("system:debug"))):
+    from security.rls_engine import apply_rls
+    base_sql = "SELECT TOP 100 * FROM Sales"
+    sql_query, rls_meta = apply_rls(base_sql, user)
+    with engine.connect() as connection:
+        result = connection.execute(text(sql_query))
+        rows   = [dict(row._mapping) for row in result.fetchall()]
+    return {
+        "role":       user["role"],
+        "final_sql":  sql_query,
+        "rls_meta":   rls_meta,
+        "row_count":  len(rows),
+        "sample_rows": rows[:5],
+    }
+
+
+@app.get("/test-cls")
+def test_cls(user: dict = Depends(require_permission("system:debug"))):
+    from security.cls_engine import validate_cls, filter_columns
+    sql_query = "SELECT TOP 100 Sales, Cost, Quantity FROM Sales"
+    is_allowed, message = validate_cls(sql_query, user["role"])
+    if not is_allowed:
+        return {"error": message}
+    with engine.connect() as connection:
+        result = connection.execute(text(sql_query))
+        rows   = [dict(row._mapping) for row in result.fetchall()]
+    filtered = filter_columns(rows, user["role"])
+    return {
+        "role": user["role"],
+        "original_columns": list(rows[0].keys()) if rows else [],
+        "filtered_columns": list(filtered[0].keys()) if filtered else [],
+        "sample_rows": filtered[:5],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Audit log viewer — requires admin:audit:read permission
+# ---------------------------------------------------------------------------
+
+@app.get("/admin/audit-logs")
+def get_audit_logs_endpoint(
+    limit: int = 100,
+    action_type: str = None,
+    user: dict = Depends(require_permission("admin:audit:read")),
+):
+    from security.audit_service import get_audit_logs
+    return get_audit_logs(company_id=user["company_id"], limit=limit, action_type=action_type)
+
+
+# ---------------------------------------------------------------------------
+# Routers
+# ---------------------------------------------------------------------------
+
+app.include_router(admin_router)
+app.include_router(chat_router)
+app.include_router(config_router)
+app.include_router(role_router)
+app.include_router(user_role_router)
+app.include_router(provider_router)
+app.include_router(provider_credentials_router)
+app.include_router(connection_router)

@@ -1,6 +1,7 @@
 import pandas as pd
 from sqlalchemy import create_engine
 import urllib
+import os
 
 SERVER_NAME = "localhost"
 DATABASE_NAME = "adv_works"
@@ -17,7 +18,7 @@ engine = create_engine(
 )
 
 files = {
-    "Sales": "C:\Users\aathi\Downloads\Sales\Sales.csv"
+    "Sales": os.getenv("SALES_CSV_PATH", r"C:\Users\aathi\Downloads\Sales\Sales.csv")
 }
 
 for table_name, file_name in files.items():

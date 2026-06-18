@@ -18,7 +18,7 @@ function ProfileModal({ visible, onClose, userInfo }) {
       <Card
         bordered={false}
         style={{
-          background: "linear-gradient(135deg, #f5f7ff 0%, #e4ecff 100%)",
+          background: "var(--bg-banner)",
           marginBottom: "20px",
           textAlign: "center",
           borderRadius: "12px",
@@ -33,7 +33,7 @@ function ProfileModal({ visible, onClose, userInfo }) {
             marginBottom: "12px",
           }}
         />
-        <h3 style={{ margin: "0 0 4px 0", fontSize: "20px", color: "#1e293b", fontWeight: 700 }}>
+        <h3 style={{ margin: "0 0 4px 0", fontSize: "20px", color: "var(--text-banner-main)", fontWeight: 700 }}>
           {userInfo.full_name}
         </h3>
         <Space size="middle" style={{ marginTop: "4px" }}>
@@ -47,7 +47,7 @@ function ProfileModal({ visible, onClose, userInfo }) {
       </Card>
 
       <div style={{ padding: "0 10px" }}>
-        <Descriptions column={1} bordered size="middle" labelStyle={{ width: "160px", fontWeight: 600, color: "#475569" }}>
+        <Descriptions column={1} bordered size="middle" labelStyle={{ width: "160px", fontWeight: 600, color: "var(--text-secondary)" }}>
           <Descriptions.Item label={<span><IdcardOutlined style={{ marginRight: 8, color: "#6366f1" }} />Employee ID</span>}>
             {userInfo.employee_id || "N/A"}
           </Descriptions.Item>

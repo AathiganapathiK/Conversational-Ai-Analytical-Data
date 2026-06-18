@@ -14,12 +14,20 @@ BLOCKED_KEYWORDS = [
     "merge"
 ]
 
-def validate_sql_query(sql_query: str   ):
+def validate_sql_query(sql_query: str ):
 
     # Remove extra spaces
     sql_query = sql_query.strip()
 
-    # Convert to lowercase for checks
+    sql_query = extract_sql(sql_query)
+    # Convert to lowercase for ch
+    # ecks
+    sql_query = re.sub(
+        r"<think>.*?</think>",
+        "",
+        sql_query,
+        flags=re.DOTALL | re.IGNORECASE
+    ).strip()
     lower_query = sql_query.lower()
 
     # Rule 1: Only SELECT queries allowed
@@ -54,28 +62,38 @@ def validate_sql_query(sql_query: str   ):
 
 
 def enforce_row_limit(sql_query: str):
-
-    lower_query = sql_query.lower()
-
-    # Skip if TOP already exists
-    if "top" in lower_query:
+    """Inject TOP 100 if no TOP clause exists. Case-insensitive."""
+    if re.search(r"\btop\b", sql_query, re.IGNORECASE):
         return sql_query
 
     # Handle SELECT DISTINCT
-    if lower_query.startswith("select distinct"):
-
-        sql_query = sql_query.replace(
-            "SELECT DISTINCT",
-            "SELECT DISTINCT TOP 100",
-            1
+    if re.match(r"^\s*select\s+distinct\b", sql_query, re.IGNORECASE):
+        return re.sub(
+            r"(?i)^(\s*select\s+distinct)",
+            r"\1 TOP 100",
+            sql_query,
+            count=1
         )
 
-    else:
+    return re.sub(
+        r"(?i)^(\s*select)",
+        r"\1 TOP 100",
+        sql_query,
+        count=1
+    )
 
-        sql_query = sql_query.replace(
-            "SELECT",
-            "SELECT TOP 100",
-            1
-        )
+def extract_sql(text):
+    text = re.sub(
+        r"<think>.*?</think>",
+        "",
+        text,
+        flags=re.DOTALL | re.IGNORECASE
+    )
 
-    return sql_query
+    match = re.search(
+        r"(SELECT\s+.*)",
+        text,
+        flags=re.DOTALL | re.IGNORECASE
+    )
+
+    return match.group(1).strip() if match else ""

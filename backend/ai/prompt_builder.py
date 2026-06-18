@@ -1,8 +1,9 @@
 from ai.schema_loader import (
     get_database_schema
 )
+from services.schema_context_service import SchemaContextService
 
-def build_sql_prompt(question: str,history = None):
+def build_sql_prompt(question: str, history = None, company_id = None):
 
     history_text = ""
 
@@ -17,8 +18,10 @@ def build_sql_prompt(question: str,history = None):
                 f"\nPrevious SQL: {item['sql_query']}"
             )
 
-    schema_text = get_database_schema()
-    print(get_database_schema())
+    if company_id:
+        schema_text = SchemaContextService.get_relevant_schema(company_id, question)
+    else:
+        schema_text = get_database_schema(company_id)
 
     prompt = f"""
 You are an expert Microsoft SQL Server SQL generator.
@@ -27,32 +30,53 @@ Database Schema:
 {schema_text}
 
 Business Context:
-sales_trans:
-- sales_amount = revenue
-- profit = profit
-- cost = cost
-- region = sales region
-- department = business department
-- business_unit = business unit
+Sales = revenue
+Cost = product cost
+Quantity = units sold
+UnitPrice = selling price
+OrderDate = sales date
+Reseller = Seller/Customer
+Employee = Salesperson
+Region = Sales Territory
 
-online_retail:
-- Description = product
-- CustomerID = customer
-- Quantity = units sold
-- UnitPrice = selling price
+Products.Product = product name
+Region.Region = sales region
+Salesperson.Salesperson = employee name
+Reseller.Reseller = reseller name
+Targets.Target = sales target
+Targets.TargetMonth = target month
+
+Relationships:
+Sales.ProductKey = Products.ProductKey
+Sales.ResellerKey = Reseller.ResellerKey
+Sales.EmployeeKey = Salesperson.EmployeeKey
+Sales.SalesTerritoryKey = Region.SalesTerritoryKey
+Salesperson.EmployeeKey = SalespersonRegion.EmployeeKey
+Region.SalesTerritoryKey = SalespersonRegion.SalesTerritoryKey
 
 Rules:
-- Generate Microsoft SQL Server SQL only
-- Return SQL only
-- SELECT queries only
-- TOP instead of LIMIT
-- DISTINCT before TOP
-- Use only tables and columns from schema
-- Do not invent tables or columns
-- Use JOINs only when required
-- Exclude NULL CustomerID for customer analytics
--If the user message is a greeting, casual conversation, thank you, help request, or any question that does not require database information, DO NOT generate SQL.
- For such requests, return exactly:- NON_ANALYTICS_QUERY
+- Schema above is the only source of truth.
+- Use only tables and columns in schema.
+- Never invent tables or columns.
+- Generate Microsoft SQL Server SQL only.
+- SELECT queries only.
+- Use JOINs only when required.
+- Return exactly one executable SQL statement.
+
+SQL Server Rules:
+- Never use ROW_NUMBER() inside GROUP BY.
+- Never add integers directly to DATE values.
+- Use DATEADD() for all date arithmetic.
+- Window functions are allowed only in SELECT or ORDER BY.
+
+OUTPUT RULES:
+- Return SQL only.
+- Never include : <think> or </think>
+- No explanation.
+- No markdown.
+- No code fences.
+- First character must be S in SELECT.
+
 Conversation History:
 {history_text}
 
@@ -66,8 +90,6 @@ Follow-up Rules:
   previous result, what about, instead
   modify previous SQL rather than creating a new analysis
 
-Output:
-SQL only.
 """
     return prompt
 
@@ -86,26 +108,33 @@ SQL Query:
 {sql_query}
 
 Query Result:
-{rows}
+{rows[:10]}
 
-Generate a professional business insight summary.
-Keep response concise and readable.
+Generate:
+
+Key Findings:
+NON_ANALYTICS_QUERY
+- Maximum 3 bullet points
+
+Business Insight:
+
+- Maximum 2 sentences
+
+Recommendation:
+
+- Maximum 1 sentence
+
+Suggested Questions:
+
+- Generate exactly 3 relevant follow-up business questions
+
+Rules:
+- Plain text only
+- No markdown
+- No **, #, or numbering
+- No SQL terms
+- Maximum 120 words total
+- Focus on business value and actionable insights
 """
 
-    return prompt
-
-def classify_intent(question):
-
-    prompt = f"""
-Classify the user request.
-
-Return only one value:
-
-ANALYTICS
-or
-GENERAL
-
-Question:
-{question}
-"""
     return prompt

@@ -1,3 +1,4 @@
+import json
 from fastapi import (
     APIRouter,
     Depends,
@@ -8,7 +9,7 @@ from sqlalchemy import text
 
 from database import engine
 
-from auth1.dependencies import (
+from auth.dependencies import (
     get_current_user
 )
 
@@ -33,12 +34,14 @@ def create_chat_session(
     INSERT INTO chat_sessions
     (
         employee_id,
+        company_id,
         session_name
     )
     OUTPUT INSERTED.id
     VALUES
     (
         :employee_id,
+        :company_id,
         :session_name
     )
     """
@@ -50,6 +53,9 @@ def create_chat_session(
             {
                 "employee_id":
                     user["employee_id"],
+
+                "company_id":
+                    user["company_id"],
 
                 "session_name":
                     request.session_name
@@ -70,41 +76,40 @@ def get_chat_sessions(
         get_current_user
     )
 ):
-
-    query = """
-    SELECT
-        cs.id,
-        cs.session_name,
-        cs.created_at,
-        cs.updated_at
-    FROM chat_sessions cs
-    WHERE
-        cs.employee_id = :employee_id
-
-        AND EXISTS
-        (
-            SELECT 1
-            FROM chat_messages cm
-            WHERE cm.session_id = cs.id
-        )
-
-    ORDER BY cs.updated_at DESC
-    """
+    role = user.get("role", "").upper()
+    if role == "SUPER_ADMIN":
+        query = """
+        SELECT
+            cs.id,
+            cs.session_name,
+            cs.created_at,
+            cs.updated_at
+        FROM chat_sessions cs
+        WHERE
+            cs.company_id = :company_id
+        ORDER BY cs.updated_at DESC
+        """
+        params = {"company_id": user["company_id"]}
+    else:
+        query = """
+        SELECT
+            cs.id,
+            cs.session_name,
+            cs.created_at,
+            cs.updated_at
+        FROM chat_sessions cs
+        WHERE
+            cs.employee_id = :employee_id
+            AND 
+            cs.company_id = :company_id
+        ORDER BY cs.updated_at DESC
+        """
+        params = {"employee_id": user["employee_id"], "company_id": user["company_id"]}
 
     with engine.connect() as connection:
-
-        result = connection.execute(
-            text(query),
-            {
-                "employee_id":
-                    user["employee_id"]
-            }
-        )
-
+        result = connection.execute(text(query), params)
         sessions = [
-
             dict(row._mapping)
-
             for row in result.fetchall()
         ]
 
@@ -119,35 +124,44 @@ def rename_chat_session(
         get_current_user
     )
 ):
-
-    query = """
-    UPDATE chat_sessions
-    SET
-        session_name = :session_name,
-        updated_at = GETDATE()
-    WHERE
-        id = :session_id
-        AND employee_id = :employee_id
-    """
+    role = user.get("role", "").upper()
+    if role == "SUPER_ADMIN":
+        query = """
+        UPDATE chat_sessions
+        SET
+            session_name = :session_name,
+            updated_at = GETDATE()
+        WHERE
+            id = :session_id
+            AND company_id = :company_id
+        """
+        params = {
+            "session_name": request.session_name,
+            "session_id": session_id,
+            "company_id": user["company_id"]
+        }
+    else:
+        query = """
+        UPDATE chat_sessions
+        SET
+            session_name = :session_name,
+            updated_at = GETDATE()
+        WHERE
+            id = :session_id
+            AND employee_id = :employee_id
+            AND company_id = :company_id
+        """
+        params = {
+            "session_name": request.session_name,
+            "session_id": session_id,
+            "employee_id": user["employee_id"],
+            "company_id": user["company_id"]
+        }
 
     with engine.begin() as connection:
-
-        result = connection.execute(
-            text(query),
-            {
-                "session_name":
-                    request.session_name,
-
-                "session_id":
-                    session_id,
-
-                "employee_id":
-                    user["employee_id"]
-            }
-        )
+        result = connection.execute(text(query), params)
 
     if result.rowcount == 0:
-
         raise HTTPException(
             status_code=404,
             detail="Session not found"
@@ -168,8 +182,20 @@ def delete_chat_session(
         get_current_user
     )
 ):
-
+    role = user.get("role", "").upper()
+    
     with engine.begin() as connection:
+        # First check access to session
+        if role == "SUPER_ADMIN":
+            check_query = "SELECT id FROM chat_sessions WHERE id = :session_id AND company_id = :company_id"
+            check_params = {"session_id": session_id, "company_id": user["company_id"]}
+        else:
+            check_query = "SELECT id FROM chat_sessions WHERE id = :session_id AND employee_id = :employee_id AND company_id = :company_id"
+            check_params = {"session_id": session_id, "employee_id": user["employee_id"], "company_id": user["company_id"]}
+            
+        session_row = connection.execute(text(check_query), check_params).fetchone()
+        if not session_row:
+            raise HTTPException(status_code=404, detail="Session not found")
 
         connection.execute(
             text("""
@@ -189,22 +215,11 @@ def delete_chat_session(
             FROM chat_sessions
             WHERE
                 id = :session_id
-                AND employee_id = :employee_id
             """),
             {
                 "session_id":
-                    session_id,
-
-                "employee_id":
-                    user["employee_id"]
+                    session_id
             }
-        )
-
-    if result.rowcount == 0:
-
-        raise HTTPException(
-            status_code=404,
-            detail="Session not found"
         )
 
     return {
@@ -222,13 +237,33 @@ def get_session_messages(
         get_current_user
     )
 ):
-    session_check = """
-    SELECT id
-    FROM chat_sessions
-    WHERE
-        id = :session_id
-        AND employee_id = :employee_id
-    """
+    role = user.get("role", "").upper()
+    if role == "SUPER_ADMIN":
+        session_check = """
+        SELECT id
+        FROM chat_sessions
+        WHERE
+            id = :session_id
+            AND company_id = :company_id
+        """
+        params = {
+            "session_id": session_id,
+            "company_id": user["company_id"]
+        }
+    else:
+        session_check = """
+        SELECT id
+        FROM chat_sessions
+        WHERE
+            id = :session_id
+            AND employee_id = :employee_id
+            AND company_id = :company_id
+        """
+        params = {
+            "session_id": session_id,
+            "employee_id": user["employee_id"],
+            "company_id": user["company_id"]
+        }
 
     query = """
     SELECT
@@ -238,6 +273,7 @@ def get_session_messages(
         sql_query,
         business_summary,
         result_data,
+        chart_metadata,
         created_at
     FROM chat_messages
     WHERE session_id = :session_id
@@ -245,13 +281,9 @@ def get_session_messages(
     """
 
     with engine.connect() as connection:
-
         session_result = connection.execute(
             text(session_check),
-            {
-                "session_id": session_id,
-                "employee_id": user["employee_id"]
-            }
+            params
         )
 
         if not session_result.fetchone():
@@ -268,11 +300,21 @@ def get_session_messages(
             }
         )
 
-        messages = [
+        messages = []
 
-            dict(row._mapping)
+        for row in result.fetchall():
+            msg = dict(row._mapping)
 
-            for row in result.fetchall()
-        ]
+            if msg.get("chart_metadata"):
+                try:
+                    msg["chart"] = json.loads(
+                        msg["chart_metadata"]
+                    )
+                except Exception:
+                    msg["chart"] = None
+            else:
+                msg["chart"] = None
+
+            messages.append(msg)
 
     return messages
